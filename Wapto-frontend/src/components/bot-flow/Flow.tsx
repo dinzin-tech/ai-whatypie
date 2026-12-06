@@ -214,16 +214,16 @@ const FlowCanvas = () => {
         })
         .map((c: any) => {
           let source = c.source;
-          let sourceHandle = ["default", "source", "output"].includes(c.sourceHandle) ? "src" : c.sourceHandle;
+          let sourceHandle = ["default", "source", "output", "out"].includes(c.sourceHandle) ? "src" : c.sourceHandle;
           let target = c.target;
-          let targetHandle = ["default", "target", "input"].includes(c.targetHandle) ? "tgt" : c.targetHandle;
+          let targetHandle = ["default", "target", "input", "in"].includes(c.targetHandle) ? "tgt" : c.targetHandle;
 
           const targetNode = flow.nodes.find((n: any) => n.id === c.target);
           if (targetNode?.type === "condition" && (targetNode.id.startsWith("cond-start-") || targetNode.id.startsWith("cond-btn-") || targetNode.id.startsWith("cond-list-"))) {
             const outgoingEdge = flow.connections.find((out: any) => out.source === targetNode.id);
             if (outgoingEdge) {
               target = outgoingEdge.target;
-              targetHandle = outgoingEdge.targetHandle === "default" || outgoingEdge.targetHandle === "target" ? "tgt" : outgoingEdge.targetHandle;
+              targetHandle = ["default", "target", "input", "in"].includes(outgoingEdge.targetHandle) ? "tgt" : outgoingEdge.targetHandle;
             }
 
             if (targetNode.id.startsWith("cond-btn-")) {

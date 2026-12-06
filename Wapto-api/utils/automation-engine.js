@@ -236,13 +236,13 @@ class AutomationEngine {
         if (eventData.contactId) {
           contact = await Contact.findOne({
             _id: eventData.contactId,
-            created_by: userId,
+            $or: [{ user_id: userId }, { created_by: userId }],
             deleted_at: null
           }).lean();
         } else if (senderNumber) {
           contact = await Contact.findOne({
             phone_number: senderNumber,
-            created_by: userId,
+            $or: [{ user_id: userId }, { created_by: userId }],
             deleted_at: null
           }).lean();
         }
@@ -279,13 +279,18 @@ class AutomationEngine {
         );
       }
 
-      const waitingExecution = await AutomationExecution.findOne({
+      const waitingQuery = {
         user_id: userId,
         status: 'waiting',
         $or: waitingOrConditions
-      }).sort({ updated_at: -1 });
+      };
+      const waitingExecution = await AutomationExecution.findOne(waitingQuery).sort({ updated_at: -1 });
 
-      if (waitingExecution) {
+      const waitingPhoneId = waitingExecution?.input_data?.whatsappPhoneNumberId?.toString?.();
+      const incomingPhoneId = eventData.whatsappPhoneNumberId?.toString?.();
+      const isDifferentPhoneWaiting = Boolean(waitingExecution && waitingPhoneId && incomingPhoneId && waitingPhoneId !== incomingPhoneId);
+
+      if (waitingExecution && !isDifferentPhoneWaiting) {
         console.log(`Found waiting execution ${waitingExecution._id} for ${senderNumber}. Checking timeout & resuming...`);
         const flow = await AutomationFlow.findById(waitingExecution.flow_id).populate('user_id').lean();
         if (!flow) {
@@ -369,6 +374,13 @@ class AutomationEngine {
     for (const trigger of triggers) {
       const conditions = trigger.conditions || {};
       console.log(`Checking conditions:`, conditions);
+
+      if (Array.isArray(conditions)) {
+        if (conditions.length === 0 || conditions.every(c => this.evaluateCondition(c, dataObject))) {
+          return true;
+        }
+        continue;
+      }
 
       if (Object.keys(conditions).length === 0) {
         console.log('No conditions specified, triggering flow for all messages');
@@ -1034,7 +1046,8 @@ class AutomationEngine {
       const response = await fetch(processedUrl, {
         method: httpMethod,
         headers: processedHeaders,
-        body: processedBody !== null ? processedBody : undefined
+        body: processedBody !== null ? processedBody : undefined,
+        signal: AbortSignal.timeout(15000)
       });
 
       const responseText = await response.text();
@@ -1985,7 +1998,8 @@ class AutomationEngine {
       const response = await fetch(processedUrl, {
         method: httpMethod,
         headers: processedHeaders,
-        body: processedBody !== null ? processedBody : undefined
+        body: processedBody !== null ? processedBody : undefined,
+        signal: AbortSignal.timeout(15000)
       });
 
       const responseText = await response.text();

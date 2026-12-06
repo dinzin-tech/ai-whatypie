@@ -761,6 +761,47 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
     assert.strictEqual(outgoing.length, 1, `wait_for_reply node ${node.id} must have exactly 1 outgoing connection`);
   }
 
+  // Every connection must use UI-compatible handles (tgt for target, src or condition handle for source)
+  for (const c of flowObj.connections) {
+    assert.strictEqual(c.targetHandle, 'tgt', `Connection ${c.id} targetHandle must be 'tgt'`);
+    const srcNode = flowObj.nodes.find(n => n.id === c.source);
+    if (srcNode.type === 'condition') {
+      const validCondHandles = [
+        ...(srcNode.parameters.conditions || []).map(cond => cond.sourceHandle || cond.id),
+        'no_match'
+      ];
+      assert.ok(validCondHandles.includes(c.sourceHandle), `Condition edge ${c.id} has invalid handle ${c.sourceHandle}`);
+    } else {
+      assert.strictEqual(c.sourceHandle, 'src', `Standard edge ${c.id} sourceHandle must be 'src'`);
+    }
+  }
+
+  // Trigger condition scoping: matches Five Star phone ID + greeting, rejects other phone ID
+  assert.strictEqual(
+    automationEngine.checkMessageTriggerConditions(
+      flowObj,
+      'Hi',
+      '919876543210',
+      fiveStarPhone.display_phone_number,
+      'text',
+      null,
+      { whatsappPhoneNumberId: fiveStarPhone._id }
+    ),
+    true
+  );
+  assert.strictEqual(
+    automationEngine.checkMessageTriggerConditions(
+      flowObj,
+      'Hi',
+      '919876543210',
+      otherPhone.display_phone_number,
+      'text',
+      null,
+      { whatsappPhoneNumberId: otherPhone._id }
+    ),
+    false
+  );
+
   // Validate Meta WhatsApp button & list character limits
   for (const node of flowObj.nodes.filter(n => n.type === 'send_message')) {
     if (node.parameters?.interactive_type === 'button') {

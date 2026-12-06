@@ -57,7 +57,7 @@ export const FIVE_STAR_COMBOS = [
   }
 ];
 
-function conn(id, source, target, sourceHandle = 'out', targetHandle = 'in') {
+function conn(id, source, target, sourceHandle = 'src', targetHandle = 'tgt') {
   return { id, source, target, sourceHandle, targetHandle };
 }
 
@@ -76,6 +76,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     name: `Set Price ₹${price}`,
     position: { x: 1000, y: 400 + idx * 110 },
     parameters: {
+      label: `Set Price ₹${price}`,
+      description: `Sets item_price = ${price}`,
       action_type: 'set_variable',
       parameters: {
         variable_name: 'item_price',
@@ -98,7 +100,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       'cond_item_price',
       `action_price_${combo.price}`,
       `h_${combo.id}`,
-      'in'
+      'tgt'
     )
   );
 
@@ -107,8 +109,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       `e_price_${price}_qty`,
       `action_price_${price}`,
       'msg_ask_qty',
-      'out',
-      'in'
+      'src',
+      'tgt'
     )
   );
 
@@ -119,7 +121,9 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Greeting / Order Trigger',
       position: { x: 50, y: 200 },
       parameters: {
-        event_type: 'message_received'
+        event_type: 'message_received',
+        triggerType: 'on exact match',
+        keywords: ['hi', 'hello', 'order', 'menu']
       }
     },
     {
@@ -128,6 +132,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Five Star Phone Guard',
       position: { x: 250, y: 200 },
       parameters: {
+        label: 'Five Star Phone Filter',
+        description: `Restricts flow strictly to phone ${phoneDoc.display_phone_number || phoneMongoId}`,
         filter_condition: {
           field: 'whatsappPhoneNumberId',
           operator: 'equals',
@@ -166,7 +172,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_store_open'
           }
         ],
-        no_match_handle: 'h_store_closed'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -175,7 +181,10 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Store Closed Message',
       position: { x: 650, y: 40 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message:
+          '🍗 *Five Star Chicken — Nelamangala*\n\n🔴 {{store_status_text}}\n{{store_status_message}}\n\nPlease message us again when we are open!',
         message_template:
           '🍗 *Five Star Chicken — Nelamangala*\n\n🔴 {{store_status_text}}\n{{store_status_message}}\n\nPlease message us again when we are open!'
       }
@@ -186,10 +195,18 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Welcome Mode Buttons',
       position: { x: 850, y: 200 },
       parameters: {
+        nodeType: 'button_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
+        message:
+          '🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\nHow would you like to proceed today?',
         message_template:
           '🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\nHow would you like to proceed today?',
+        buttons: [
+          { text: 'Quick Order', value: 'mode_quick' },
+          { text: 'Full Menu & Pay', value: 'mode_web' },
+          { text: 'Track My Order', value: 'mode_track' }
+        ],
         button_params: [
           { id: 'mode_quick', title: 'Quick Order' },
           { id: 'mode_web', title: 'Full Menu & Pay' },
@@ -236,7 +253,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_mode_quick'
           }
         ],
-        no_match_handle: 'h_mode_quick'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -273,7 +290,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_track_ok'
           }
         ],
-        no_match_handle: 'h_track_not_found'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -282,7 +299,10 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Order Status',
       position: { x: 1850, y: 0 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message:
+          '📦 *Order Status — Five Star Chicken*\n\n*Order #:* {{track_order_number}}\n*Status:* {{track_status}}\n*Total:* ₹{{track_total}}\n*Bill:* https://fivestarnelamangala.in{{track_bill_url}}',
         message_template:
           '📦 *Order Status — Five Star Chicken*\n\n*Order #:* {{track_order_number}}\n*Status:* {{track_status}}\n*Total:* ₹{{track_total}}\n*Bill:* https://fivestarnelamangala.in{{track_bill_url}}'
       }
@@ -293,7 +313,9 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Order Not Found',
       position: { x: 1850, y: 100 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message: 'ℹ️ {{track_message}}',
         message_template: 'ℹ️ {{track_message}}'
       }
     },
@@ -315,8 +337,23 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Combo Menu List',
       position: { x: 400, y: 450 },
       parameters: {
+        nodeType: 'list_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'list',
+        headerText: 'Five Star Combos',
+        bodyText: 'Tap "Choose Combo" below to pick your meal:',
+        footerText: 'Fresh & Crispy • Nelamangala',
+        buttonText: 'Choose Combo',
+        sections: [
+          {
+            title: 'Popular Combos',
+            items: FIVE_STAR_COMBOS.map(({ id, title, description }) => ({
+              id,
+              title,
+              description
+            }))
+          }
+        ],
         message_template: 'Tap *Choose Combo* below to pick your meal:',
         list_params: {
           header: 'Five Star Combos',
@@ -349,7 +386,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       position: { x: 800, y: 450 },
       parameters: {
         conditions: comboConditions,
-        no_match_handle: 'h_invalid_item'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -358,7 +395,9 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Prompt Valid List Tap',
       position: { x: 800, y: 300 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message: 'Please tap *Choose Combo* from the menu list to select an item.',
         message_template: 'Please tap *Choose Combo* from the menu list to select an item.'
       }
     },
@@ -369,10 +408,18 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Ask Quantity',
       position: { x: 1220, y: 550 },
       parameters: {
+        nodeType: 'button_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
+        message:
+          'Selected: *{{selected_item}}* (₹{{item_price}})\n\nHow many would you like to order?',
         message_template:
           'Selected: *{{selected_item}}* (₹{{item_price}})\n\nHow many would you like to order?',
+        buttons: [
+          { text: '1', value: 'qty_1' },
+          { text: '2', value: 'qty_2' },
+          { text: '3', value: 'qty_3' }
+        ],
         button_params: [
           { id: 'qty_1', title: '1' },
           { id: 'qty_2', title: '2' },
@@ -396,9 +443,15 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Ask Order Type',
       position: { x: 1620, y: 550 },
       parameters: {
+        nodeType: 'button_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
+        message: 'How would you like to enjoy your order?',
         message_template: 'How would you like to enjoy your order?',
+        buttons: [
+          { text: 'Takeaway', value: 'type_takeaway' },
+          { text: 'Dine-In', value: 'type_dine_in' }
+        ],
         button_params: [
           { id: 'type_takeaway', title: 'Takeaway' },
           { id: 'type_dine_in', title: 'Dine-In' }
@@ -430,7 +483,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_dine_in'
           }
         ],
-        no_match_handle: 'h_takeaway'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -439,6 +492,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Set Order Type Dine-In',
       position: { x: 2220, y: 480 },
       parameters: {
+        label: 'Set Order Type: Dine-In',
+        description: 'Sets order_type = dine-in',
         action_type: 'set_variable',
         parameters: {
           variable_name: 'order_type',
@@ -452,6 +507,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Set Order Type Takeaway',
       position: { x: 2220, y: 620 },
       parameters: {
+        label: 'Set Order Type: Takeaway',
+        description: 'Sets order_type = takeaway',
         action_type: 'set_variable',
         parameters: {
           variable_name: 'order_type',
@@ -465,7 +522,9 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Ask Customer Name',
       position: { x: 2420, y: 550 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message: 'Please enter your *full name* for this {{order_type}} order:',
         message_template: 'Please enter your *full name* for this {{order_type}} order:'
       }
     },
@@ -485,10 +544,18 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Order Confirmation Summary',
       position: { x: 2820, y: 550 },
       parameters: {
+        nodeType: 'button_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
+        message:
+          '🧾 *Order Summary — Five Star Chicken*\n\n• *Item:* {{selected_item}}\n• *Unit Price:* ₹{{item_price}}\n• *Quantity:* {{item_qty}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n• *Payment:* Cash / Pay at Counter\n\nPlease confirm your order below:',
         message_template:
           '🧾 *Order Summary — Five Star Chicken*\n\n• *Item:* {{selected_item}}\n• *Unit Price:* ₹{{item_price}}\n• *Quantity:* {{item_qty}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n• *Payment:* Cash / Pay at Counter\n\nPlease confirm your order below:',
+        buttons: [
+          { text: 'Confirm Order', value: 'confirm_order' },
+          { text: 'Change Item', value: 'restart_order' },
+          { text: 'Cancel', value: 'cancel_order' }
+        ],
         button_params: [
           { id: 'confirm_order', title: 'Confirm Order' },
           { id: 'restart_order', title: 'Change Item' },
@@ -535,7 +602,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_cancel_order'
           }
         ],
-        no_match_handle: 'h_cancel_default'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -544,7 +611,10 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Order Cancelled',
       position: { x: 3420, y: 700 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message:
+          '❌ Your order has been cancelled. Reply *hi* or *order* anytime to start a new order!',
         message_template:
           '❌ Your order has been cancelled. Reply *hi* or *order* anytime to start a new order!'
       }
@@ -598,7 +668,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_submit_ok'
           }
         ],
-        no_match_handle: 'h_submit_failed'
+        no_match_handle: 'no_match'
       }
     },
     {
@@ -607,7 +677,10 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Order Confirmation & Token',
       position: { x: 3820, y: 440 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message:
+          '✅ *Order Confirmed — Five Star Chicken!*\n\n🎟️ *Token #:* {{order_number}}\n🧾 *Live Bill:* {{bill_url}}\n\nYour POS receipt and live kitchen updates will arrive shortly. Thank you!',
         message_template:
           '✅ *Order Confirmed — Five Star Chicken!*\n\n🎟️ *Token #:* {{order_number}}\n🧾 *Live Bill:* {{bill_url}}\n\nYour POS receipt and live kitchen updates will arrive shortly. Thank you!'
       }
@@ -627,7 +700,9 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       name: 'Send Submit Error',
       position: { x: 3820, y: 580 },
       parameters: {
+        nodeType: 'text_message',
         recipient: '{{senderNumber}}',
+        message: '❌ Unable to place order: {{submit_error}}',
         message_template: '❌ Unable to place order: {{submit_error}}'
       }
     }
@@ -637,23 +712,24 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_trig_filter', 'trigger_greeting', 'filter_fivestar_phone'),
     conn('e_filter_store', 'filter_fivestar_phone', 'api_check_store'),
     conn('e_store_cond', 'api_check_store', 'cond_store_open'),
-    conn('e_store_open', 'cond_store_open', 'msg_welcome', 'h_store_open', 'in'),
-    conn('e_store_closed', 'cond_store_open', 'msg_store_closed', 'h_store_closed', 'in'),
+    conn('e_store_open', 'cond_store_open', 'msg_welcome', 'h_store_open', 'tgt'),
+    conn('e_store_closed', 'cond_store_open', 'msg_store_closed', 'no_match', 'tgt'),
 
     conn('e_welcome_wait', 'msg_welcome', 'wait_mode'),
     conn('e_wait_cond_mode', 'wait_mode', 'cond_mode'),
 
-    conn('e_mode_track', 'cond_mode', 'api_track_order', 'h_mode_track', 'in'),
-    conn('e_mode_web', 'cond_mode', 'cta_full_menu', 'h_mode_web', 'in'),
-    conn('e_mode_quick', 'cond_mode', 'msg_menu_list', 'h_mode_quick', 'in'),
+    conn('e_mode_track', 'cond_mode', 'api_track_order', 'h_mode_track', 'tgt'),
+    conn('e_mode_web', 'cond_mode', 'cta_full_menu', 'h_mode_web', 'tgt'),
+    conn('e_mode_quick', 'cond_mode', 'msg_menu_list', 'h_mode_quick', 'tgt'),
+    conn('e_mode_default', 'cond_mode', 'msg_menu_list', 'no_match', 'tgt'),
 
     conn('e_track_cond', 'api_track_order', 'cond_track_found'),
-    conn('e_track_ok', 'cond_track_found', 'msg_track_found', 'h_track_ok', 'in'),
-    conn('e_track_nf', 'cond_track_found', 'msg_track_not_found', 'h_track_not_found', 'in'),
+    conn('e_track_ok', 'cond_track_found', 'msg_track_found', 'h_track_ok', 'tgt'),
+    conn('e_track_nf', 'cond_track_found', 'msg_track_not_found', 'no_match', 'tgt'),
 
     conn('e_list_wait', 'msg_menu_list', 'wait_item'),
     conn('e_wait_cond_item', 'wait_item', 'cond_item_price'),
-    conn('e_invalid_item', 'cond_item_price', 'msg_invalid_item', 'h_invalid_item', 'in'),
+    conn('e_invalid_item', 'cond_item_price', 'msg_invalid_item', 'no_match', 'tgt'),
     conn('e_invalid_retry_list', 'msg_invalid_item', 'msg_menu_list'),
 
     ...comboConnections,
@@ -663,8 +739,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_qty_order_type', 'wait_qty', 'msg_ask_order_type'),
     conn('e_order_type_wait', 'msg_ask_order_type', 'wait_order_type'),
     conn('e_wait_cond_order_type', 'wait_order_type', 'cond_order_type'),
-    conn('e_type_dine_in', 'cond_order_type', 'action_order_type_dine_in', 'h_dine_in', 'in'),
-    conn('e_type_takeaway', 'cond_order_type', 'action_order_type_takeaway', 'h_takeaway', 'in'),
+    conn('e_type_dine_in', 'cond_order_type', 'action_order_type_dine_in', 'h_dine_in', 'tgt'),
+    conn('e_type_takeaway', 'cond_order_type', 'action_order_type_takeaway', 'no_match', 'tgt'),
 
     conn('e_dine_in_name', 'action_order_type_dine_in', 'msg_ask_name'),
     conn('e_takeaway_name', 'action_order_type_takeaway', 'msg_ask_name'),
@@ -673,15 +749,15 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_confirm_wait', 'msg_confirm_order', 'wait_confirm'),
     conn('e_wait_cond_confirm', 'wait_confirm', 'cond_confirm'),
 
-    conn('e_confirm_submit', 'cond_confirm', 'api_submit_order', 'h_confirm_order', 'in'),
-    conn('e_confirm_restart', 'cond_confirm', 'msg_menu_list', 'h_restart_order', 'in'),
-    conn('e_confirm_cancel', 'cond_confirm', 'msg_order_cancelled', 'h_cancel_order', 'in'),
-    conn('e_confirm_cancel_def', 'cond_confirm', 'msg_order_cancelled', 'h_cancel_default', 'in'),
+    conn('e_confirm_submit', 'cond_confirm', 'api_submit_order', 'h_confirm_order', 'tgt'),
+    conn('e_confirm_restart', 'cond_confirm', 'msg_menu_list', 'h_restart_order', 'tgt'),
+    conn('e_confirm_cancel', 'cond_confirm', 'msg_order_cancelled', 'h_cancel_order', 'tgt'),
+    conn('e_confirm_cancel_def', 'cond_confirm', 'msg_order_cancelled', 'no_match', 'tgt'),
 
     conn('e_submit_cond', 'api_submit_order', 'cond_submit_result'),
-    conn('e_submit_ok', 'cond_submit_result', 'msg_order_success', 'h_submit_ok', 'in'),
+    conn('e_submit_ok', 'cond_submit_result', 'msg_order_success', 'h_submit_ok', 'tgt'),
     conn('e_success_tag', 'msg_order_success', 'tag_whatsapp_order'),
-    conn('e_submit_failed', 'cond_submit_result', 'msg_order_failed', 'h_submit_failed', 'in')
+    conn('e_submit_failed', 'cond_submit_result', 'msg_order_failed', 'no_match', 'tgt')
   ];
 
   return {
@@ -694,11 +770,18 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     triggers: [
       {
         event_type: 'message_received',
-        conditions: {
-          field: 'message',
-          operator: 'equals_any',
-          value: 'hi, hello, order, menu'
-        }
+        conditions: [
+          {
+            field: 'whatsappPhoneNumberId',
+            operator: 'equals',
+            value: phoneMongoId
+          },
+          {
+            field: 'message',
+            operator: 'equals_any',
+            value: 'hi, hello, order, menu'
+          }
+        ]
       }
     ],
     nodes,

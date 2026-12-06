@@ -553,21 +553,55 @@ export default class BusinessAPIProvider extends BaseProvider {
 
     let contact = null;
     if (!params.fromCampaignSystem) {
+      const normalizedRecipient = normalizeStoredPhone(recipientNumber);
+      const phoneCandidates = [
+        ...new Set([
+          recipientNumber,
+          normalizedRecipient,
+          normalizedRecipient ? `+${normalizedRecipient}` : null
+        ].filter(Boolean))
+      ];
+
       contact = await Contact.findOne({
-        phone_number: recipientNumber,
-        created_by: userId,
+        phone_number: { $in: phoneCandidates },
+        $or: [{ user_id: userId }, { created_by: userId }],
         deleted_at: null
       });
 
       if (!contact) {
-        contact = await Contact.create({
-          phone_number: recipientNumber,
-          name: recipientNumber,
-          source: 'whatsapp',
+        const softDeleted = await Contact.findOne({
+          phone_number: { $in: phoneCandidates },
           user_id: userId,
-          created_by: userId,
-          status: 'lead'
+          deleted_at: { $ne: null }
         });
+        if (softDeleted) {
+          softDeleted.deleted_at = null;
+          await softDeleted.save();
+          contact = softDeleted;
+        }
+      }
+
+      if (!contact) {
+        const canonicalPhone = normalizedRecipient || recipientNumber;
+        try {
+          contact = await Contact.create({
+            phone_number: canonicalPhone,
+            name: canonicalPhone,
+            source: 'whatsapp',
+            user_id: userId,
+            created_by: userId,
+            status: 'lead'
+          });
+        } catch (createErr) {
+          if (createErr?.code === 11000) {
+            contact = await Contact.findOne({
+              phone_number: { $in: phoneCandidates },
+              user_id: userId
+            });
+          } else {
+            throw createErr;
+          }
+        }
       }
     } else {
       contact = { _id: params.contactId || null };
