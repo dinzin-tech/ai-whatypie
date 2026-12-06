@@ -479,6 +479,7 @@ export const getAvailableNodeTypes = async (req, res) => {
               { value: 'contact_joined', label: 'Contact Joined' },
               { value: 'status_update', label: 'Status Update' },
               { value: 'order_received', label: 'Order Received' },
+              { value: 'form_submitted', label: 'Form Submitted' },
               { value: 'webhook_received', label: 'Webhook Received' },
               { value: 'time_based', label: 'Time Based' },
               { value: 'custom_event', label: 'Custom Event' }
@@ -577,7 +578,100 @@ export const getAvailableNodeTypes = async (req, res) => {
         parameters: [
           { name: 'recipient', type: 'text', label: 'Recipient Number' },
           { name: 'message_template', type: 'textarea', label: 'Message Template' },
-          { name: 'media_url', type: 'text', label: 'Media URL (Optional)' }
+          { name: 'media_url', type: 'text', label: 'Media URL (Optional)' },
+          {
+            name: 'interactive_type',
+            type: 'select',
+            label: 'Interactive Type (Optional)',
+            options: [
+              { value: '', label: 'None (Text / Media)' },
+              { value: 'button', label: 'Reply Buttons' },
+              { value: 'list', label: 'Interactive List (Static or Dynamic)' }
+            ]
+          },
+          {
+            name: 'button_params',
+            type: 'array',
+            label: 'Buttons (for interactive_type = button)',
+            item_fields: [
+              { name: 'id', type: 'text', label: 'Button ID' },
+              { name: 'title', type: 'text', label: 'Button Title' }
+            ]
+          },
+          {
+            name: 'list_params',
+            type: 'object',
+            label: 'List Parameters (for interactive_type = list)',
+            fields: [
+              { name: 'header', type: 'text', label: 'Header Text' },
+              { name: 'body', type: 'textarea', label: 'Body Text' },
+              { name: 'footer', type: 'text', label: 'Footer Text' },
+              { name: 'buttonTitle', type: 'text', label: 'Menu Button Label', default: 'Select' },
+              { name: 'sectionTitle', type: 'text', label: 'Section Title', default: 'Options' },
+              { name: 'dynamic_items_path', type: 'text', label: 'Dynamic Items Array Path (e.g. api_response.items)' },
+              { name: 'title_field', type: 'text', label: 'Dynamic Title Field (default: name)', default: 'name' },
+              { name: 'description_field', type: 'text', label: 'Dynamic Description Field (default: description)', default: 'description' },
+              { name: 'id_field', type: 'text', label: 'Dynamic ID Field (default: id)', default: 'id' },
+              { name: 'filter_field', type: 'text', label: 'Optional Filter Field (e.g. stock_status)' },
+              { name: 'filter_value', type: 'text', label: 'Optional Filter Value (e.g. in_stock)' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'send_catalog',
+        name: 'Send Catalog / Product',
+        description: 'Send a WhatsApp native catalog, single product, or multi-product list message',
+        category: 'action',
+        icon: 'shopping_bag',
+        inputs: 1,
+        outputs: 1,
+        parameters: [
+          { name: 'recipient', type: 'text', label: 'Recipient Number', required: true, default: '{{senderNumber}}' },
+          {
+            name: 'interactive_type',
+            type: 'select',
+            label: 'Catalog Message Type',
+            options: [
+              { value: 'catalog_message', label: 'Full Catalog Message' },
+              { value: 'product', label: 'Single Product' },
+              { value: 'product_list', label: 'Multi-Product List (up to 30 items)' }
+            ]
+          },
+          { name: 'catalog_id', type: 'text', label: 'Meta Catalog ID' },
+          { name: 'product_retailer_id', type: 'text', label: 'Product Retailer ID (for single product)' },
+          { name: 'thumbnail_product_retailer_id', type: 'text', label: 'Thumbnail Product Retailer ID (optional, for catalog_message)' },
+          { name: 'header_text', type: 'text', label: 'Header Text (required for product_list)' },
+          { name: 'body_text', type: 'textarea', label: 'Body Text' },
+          { name: 'footer_text', type: 'text', label: 'Footer Text (Optional)' },
+          {
+            name: 'sections',
+            type: 'array',
+            label: 'Product Sections (for product_list)',
+            item_fields: [
+              { name: 'title', type: 'text', label: 'Section Title' },
+              { name: 'product_items', type: 'array', label: 'Products ([{ product_retailer_id }])' }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'send_flow',
+        name: 'Send WhatsApp Flow',
+        description: 'Send an interactive WhatsApp Flow form for structured data or order collection',
+        category: 'action',
+        icon: 'assignment',
+        inputs: 1,
+        outputs: 1,
+        parameters: [
+          { name: 'recipient', type: 'text', label: 'Recipient Number', required: true, default: '{{senderNumber}}' },
+          { name: 'flow_id', type: 'text', label: 'Meta WhatsApp Flow ID', required: true },
+          { name: 'flow_cta', type: 'text', label: 'CTA Button Label', default: 'Open Form' },
+          { name: 'body_text', type: 'textarea', label: 'Body Text', default: 'Please complete the form' },
+          { name: 'header_text', type: 'text', label: 'Header Text (Optional)' },
+          { name: 'footer_text', type: 'text', label: 'Footer Text (Optional)' },
+          { name: 'screen_name', type: 'text', label: 'Initial Screen Name', default: 'STEP_ONE' },
+          { name: 'flow_data', type: 'object', label: 'Initial Screen Payload Data (Optional)' }
         ]
       },
       {
@@ -1044,15 +1138,17 @@ export const getAvailableNodeTypes = async (req, res) => {
       {
         id: 'ai_response',
         name: 'AI Response',
-        description: 'Generate response using AI',
+        description: 'Generate response or parse structured JSON using a configured AI model',
         category: 'ai',
         icon: 'ai',
         inputs: 1,
         outputs: 1,
         parameters: [
-          { name: 'ai_model', type: 'text', label: 'AI Model' },
-          { name: 'prompt_template', type: 'textarea', label: 'Prompt Template' },
-          { name: 'api_key', type: 'text', label: 'API Key' }
+          { name: 'ai_model', type: 'text', label: 'AI Model ID (MongoDB _id or model_id)' },
+          { name: 'api_key', type: 'text', label: 'API Key (raw or encrypted; optional if Chatbot configured)' },
+          { name: 'prompt_template', type: 'textarea', label: 'Prompt Template (supports {{variable}})' },
+          { name: 'output_variable', type: 'text', label: 'Output Variable Name', default: 'ai_response' },
+          { name: 'parse_json', type: 'boolean', label: 'Parse AI reply as JSON', default: false }
         ]
       },
       {

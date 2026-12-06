@@ -13,7 +13,7 @@ const automationExecutionSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending', 'running', 'waiting', 'success', 'failed', 'cancelled'],
+    enum: ['pending', 'running', 'waiting', 'success', 'failed', 'cancelled', 'timed_out'],
     default: 'pending'
   },
   next_node_id: {

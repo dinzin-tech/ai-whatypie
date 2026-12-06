@@ -1,4 +1,4 @@
-import { WhatsappPhoneNumber, Message, EcommerceOrder, User, AppointmentBooking, AppointmentConfig, Contact, FacebookAdCampaign, AutomationFlow } from '../models/index.js';
+import { WhatsappPhoneNumber, Message, EcommerceOrder, EcommerceProduct, User, AppointmentBooking, AppointmentConfig, Contact, FacebookAdCampaign, AutomationFlow } from '../models/index.js';
 import moment from 'moment';
 import {
   isWithinWorkingHours,
@@ -516,15 +516,46 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
       if (message.order) {
         try {
           const order = message.order;
-          const items = Array.isArray(order.product_items)
-            ? order.product_items.map((item) => ({
-              product_retailer_id: item.product_retailer_id || item.retailer_id || null,
+          const rawItems = Array.isArray(order.product_items) ? order.product_items : [];
+          const missingNameRetailerIds = [
+            ...new Set(
+              rawItems
+                .filter((item) => !item.name && (item.product_retailer_id || item.retailer_id))
+                .map((item) => String(item.product_retailer_id || item.retailer_id))
+            )
+          ];
+
+          const productNameMap = {};
+          if (missingNameRetailerIds.length > 0) {
+            try {
+              const products = await EcommerceProduct.find({
+                user_id: whatsappPhoneNumber.user_id,
+                retailer_id: { $in: missingNameRetailerIds },
+                deleted_at: null
+              })
+                .select('retailer_id name currency')
+                .lean();
+              for (const prod of products) {
+                if (prod.retailer_id) {
+                  productNameMap[String(prod.retailer_id)] = prod;
+                }
+              }
+            } catch (productLookupError) {
+              console.warn('[Webhook] Failed to resolve EcommerceProduct names:', productLookupError.message);
+            }
+          }
+
+          const items = rawItems.map((item) => {
+            const retailerId = item.product_retailer_id || item.retailer_id || null;
+            const matchedProduct = retailerId ? productNameMap[String(retailerId)] : null;
+            return {
+              product_retailer_id: retailerId,
               quantity: Number(item.quantity) || 1,
-              price: item.item_price ? Number(item.item_price) : null,
-              name: item.name || null,
+              price: item.item_price !== undefined && item.item_price !== null ? Number(item.item_price) : null,
+              name: item.name || matchedProduct?.name || null,
               raw: item
-            }))
-            : [];
+            };
+          });
 
           const totalPrice = items.reduce(
             (sum, it) => (it.price && it.quantity ? sum + it.price * it.quantity : sum),
@@ -543,6 +574,14 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
             raw_payload: message
           });
 
+          const enrichedItems = items.map((item) => ({
+            product_retailer_id: item.product_retailer_id,
+            name: item.name,
+            quantity: item.quantity,
+            price: item.price,
+            currency: item.raw?.currency || createdOrder.currency || order.currency || null
+          }));
+
           try {
             await automationEngine.triggerEvent("order_received", {
               order_id: createdOrder._id?.toString(),
@@ -550,7 +589,11 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
               wa_message_id: createdOrder.wa_message_id,
               total_price: createdOrder.total_price,
               currency: createdOrder.currency,
-              items_count: Array.isArray(createdOrder.items) ? createdOrder.items.length : 0,
+              items_count: enrichedItems.length,
+              items: enrichedItems,
+              customer_name: contactDoc.name || contactDoc.push_name || message.from,
+              customer_phone: senderPhone,
+              order_text: order.text || '',
               senderNumber: message.from,
               recipientNumber: whatsappPhoneNumber.display_phone_number,
               userId: whatsappPhoneNumber.user_id.toString(),

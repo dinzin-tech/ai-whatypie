@@ -62,6 +62,7 @@ const MESSAGE_TYPES = {
   AUDIO: 'audio',
   DOCUMENT: 'document',
   INTERACTIVE: 'interactive',
+  CATALOG: 'catalog',
   LOCATION: 'location',
   TEMPLATE: 'template',
   REACTION: 'reaction'
@@ -69,13 +70,220 @@ const MESSAGE_TYPES = {
 
 export default class BusinessAPIProvider extends BaseProvider {
 
+  buildInteractiveObject(params) {
+    const {
+      interactiveType: rawInteractiveType,
+      messageText,
+      bodyText,
+      headerText,
+      footerText,
+      buttonParams,
+      listParams,
+      catalogId,
+      productRetailerId,
+      thumbnailProductRetailerId,
+      sections,
+      flowToken,
+      flowId,
+      buttonText,
+      flowCta,
+      screenName,
+      flowData
+    } = params;
+
+    const interactiveType = rawInteractiveType || (
+      Array.isArray(sections) && sections.length > 0
+        ? 'product_list'
+        : (catalogId && productRetailerId ? 'product' : 'catalog_message')
+    );
+
+    if (interactiveType === 'button') {
+      return {
+        type: 'button',
+        body: {
+          text: messageText
+        },
+        action: {
+          buttons: buttonParams?.map((btn, index) => ({
+            type: 'reply',
+            reply: {
+              id: btn.id || `btn_${index}`,
+              title: btn.title || `Button ${index + 1}`
+            }
+          })) || []
+        }
+      };
+    }
+
+    if (interactiveType === 'list') {
+      const interactive = {
+        type: 'list',
+        header: {
+          type: 'text',
+          text: listParams?.header || 'Options'
+        },
+        body: {
+          text: messageText || listParams?.body || 'Please select an option'
+        },
+        action: {
+          button: listParams?.buttonTitle || 'Select',
+          sections: [
+            {
+              title: listParams?.sectionTitle || 'Menu',
+              rows: (listParams?.items || []).map((item, index) => ({
+                id: item.id || `item_${index}`,
+                title: item.title || `Item ${index + 1}`,
+                description: item.description || ''
+              }))
+            }
+          ]
+        }
+      };
+      if (listParams?.footer) {
+        interactive.footer = { text: listParams.footer };
+      }
+      return interactive;
+    }
+
+    if (interactiveType === 'flow') {
+      const interactive = {
+        type: 'flow',
+        body: {
+          text: messageText || bodyText || 'Please complete the form'
+        },
+        action: {
+          name: 'flow',
+          parameters: {
+            flow_message_version: '3',
+            flow_token: flowToken || `token_${Date.now()}`,
+            flow_id: flowId,
+            flow_cta: flowCta || buttonText || 'Open Form',
+            flow_action: 'navigate',
+            flow_action_payload: {
+              screen: screenName || 'STEP_ONE',
+              ...(flowData && typeof flowData === 'object' && Object.keys(flowData).length > 0 ? { data: flowData } : {})
+            }
+          }
+        }
+      };
+      if (headerText) {
+        interactive.header = { type: 'text', text: headerText };
+      }
+      if (footerText) {
+        interactive.footer = { text: footerText };
+      }
+      return interactive;
+    }
+
+    if (interactiveType === 'cta_url') {
+      return {
+        type: 'cta_url',
+        body: {
+          text: messageText
+        },
+        action: {
+          name: 'cta_url',
+          parameters: {
+            display_text: buttonParams?.display_text || 'Visit',
+            url: buttonParams?.url || ''
+          }
+        }
+      };
+    }
+
+    if (interactiveType === 'catalog_message') {
+      const interactive = {
+        type: 'catalog_message',
+        body: {
+          text: messageText || bodyText || 'Browse our product catalog'
+        },
+        action: {
+          name: 'catalog_message'
+        }
+      };
+      if (thumbnailProductRetailerId) {
+        interactive.action.parameters = {
+          thumbnail_product_retailer_id: thumbnailProductRetailerId
+        };
+      }
+      if (footerText) {
+        interactive.footer = { text: footerText };
+      }
+      return interactive;
+    }
+
+    if (interactiveType === 'product') {
+      const interactive = {
+        type: 'product',
+        action: {
+          catalog_id: catalogId,
+          product_retailer_id: productRetailerId
+        }
+      };
+      if (messageText || bodyText) {
+        interactive.body = { text: messageText || bodyText };
+      }
+      if (footerText) {
+        interactive.footer = { text: footerText };
+      }
+      return interactive;
+    }
+
+    if (interactiveType === 'product_list') {
+      let remaining = 30;
+      const normalizedSections = (Array.isArray(sections) ? sections : [])
+        .map((section) => {
+          const rawItems = Array.isArray(section?.product_items)
+            ? section.product_items
+            : (Array.isArray(section?.items) ? section.items : []);
+          const productItems = rawItems
+            .slice(0, remaining)
+            .map((item) => ({
+              product_retailer_id: typeof item === 'string'
+                ? item
+                : (item?.product_retailer_id || item?.retailer_id || item?.id)
+            }))
+            .filter((item) => Boolean(item.product_retailer_id));
+          remaining -= productItems.length;
+          return {
+            title: String(section?.title || 'Products').slice(0, 24),
+            product_items: productItems
+          };
+        })
+        .filter((section) => section.product_items.length > 0);
+
+      const interactive = {
+        type: 'product_list',
+        header: {
+          type: 'text',
+          text: String(headerText || 'Products').slice(0, 60)
+        },
+        body: {
+          text: messageText || bodyText || 'Select items from our catalog'
+        },
+        action: {
+          catalog_id: catalogId,
+          sections: normalizedSections
+        }
+      };
+      if (footerText) {
+        interactive.footer = { text: footerText };
+      }
+      return interactive;
+    }
+
+    return null;
+  }
+
   async buildWhatsAppPayload(params) {
     const { recipientNumber, messageType, messageText, mediaId, mediaUrl, fileName, replyMessageId, reactionMessageId, reactionEmoji, isVoiceNote } = params;
+
+    const effectiveType = messageType === MESSAGE_TYPES.CATALOG ? MESSAGE_TYPES.INTERACTIVE : messageType;
 
     const payload = {
       messaging_product: 'whatsapp',
       to: recipientNumber,
-      type: messageType
+      type: effectiveType
     };
 
     if (replyMessageId) {
@@ -84,7 +292,7 @@ export default class BusinessAPIProvider extends BaseProvider {
       };
     }
 
-    switch (messageType) {
+    switch (effectiveType) {
       case MESSAGE_TYPES.TEXT:
         payload.text = { body: messageText };
         break;
@@ -142,65 +350,14 @@ export default class BusinessAPIProvider extends BaseProvider {
         };
         break;
 
-      case MESSAGE_TYPES.INTERACTIVE:
-        const { interactiveType, buttonParams, listParams } = params;
-
-        if (interactiveType === 'button') {
-          payload.interactive = {
-            type: 'button',
-            body: {
-              text: messageText
-            },
-            action: {
-              buttons: buttonParams?.map((btn, index) => ({
-                type: 'reply',
-                reply: {
-                  id: btn.id || `btn_${index}`,
-                  title: btn.title
-                }
-              })) || []
-            }
-          };
-        } else if (interactiveType === 'list') {
-          payload.interactive = {
-            type: 'list',
-            header: {
-              type: 'text',
-              text: listParams?.header || 'Options'
-            },
-            body: {
-              text: messageText
-            },
-            action: {
-              button: listParams?.buttonTitle || 'Select',
-              sections: [
-                {
-                  title: listParams?.sectionTitle || 'Menu',
-                  rows: listParams?.items?.map((item, index) => ({
-                    id: item.id || `item_${index}`,
-                    title: item.title,
-                    description: item.description || ''
-                  })) || []
-                }
-              ]
-            }
-          };
-        } else if (interactiveType === 'cta_url') {
-          payload.interactive = {
-            type: 'cta_url',
-            body: {
-              text: messageText
-            },
-            action: {
-              name: 'cta_url',
-              parameters: {
-                display_text: buttonParams?.display_text || 'Visit',
-                url: buttonParams?.url || ''
-              }
-            }
-          };
+      case MESSAGE_TYPES.INTERACTIVE: {
+        const interactiveObj = this.buildInteractiveObject(params);
+        if (!interactiveObj) {
+          throw new Error(`Unsupported interactive message type: ${params.interactiveType}`);
         }
+        payload.interactive = interactiveObj;
         break;
+      }
 
       case MESSAGE_TYPES.TEMPLATE:
         const { templateName, languageCode, templateComponents } = params;
@@ -459,111 +616,26 @@ export default class BusinessAPIProvider extends BaseProvider {
       willUseUrl: !mediaId && !!finalMediaUrl
     });
 
+    const effectiveMessageType = messageType === MESSAGE_TYPES.CATALOG ? MESSAGE_TYPES.INTERACTIVE : messageType;
+    const resolvedInteractiveType = effectiveMessageType === MESSAGE_TYPES.INTERACTIVE
+      ? (interactiveType || (Array.isArray(params.sections) && params.sections.length > 0
+        ? 'product_list'
+        : (params.catalogId && params.productRetailerId ? 'product' : 'catalog_message')))
+      : interactiveType;
+
     let whatsappPayload;
 
-    if (messageType === 'interactive') {
-      if (interactiveType === 'button') {
+    if (effectiveMessageType === 'interactive') {
+      const interactiveObj = this.buildInteractiveObject({
+        ...params,
+        interactiveType: resolvedInteractiveType
+      });
+      if (interactiveObj) {
         whatsappPayload = {
           messaging_product: 'whatsapp',
           to: recipientNumber,
           type: 'interactive',
-          interactive: {
-            type: 'button',
-            body: {
-              text: messageText
-            },
-            action: {
-              buttons: (buttonParams || []).map((btn, index) => ({
-                type: 'reply',
-                reply: {
-                  id: btn.id || `btn_${index}`,
-                  title: btn.title || `Button ${index + 1}`
-                }
-              }))
-            }
-          }
-        };
-      }
-
-      if (interactiveType === 'list') {
-        whatsappPayload = {
-          messaging_product: 'whatsapp',
-          to: recipientNumber,
-          type: 'interactive',
-          interactive: {
-            type: 'list',
-            header: {
-              type: 'text',
-              text: listParams?.header || 'Options'
-            },
-            body: {
-              text: messageText || listParams.body || 'Please select an option'
-            },
-            footer: listParams?.footer ? {
-              text: listParams.footer
-            } : undefined,
-            action: {
-              button: listParams?.buttonTitle || 'Select',
-              sections: [
-                {
-                  title: listParams?.sectionTitle || 'Menu',
-                  rows: (listParams?.items || []).map((item, index) => ({
-                    id: item.id || `item_${index}`,
-                    title: item.title || `Item ${index + 1}`,
-                    description: item.description || ''
-                  }))
-                }
-              ]
-            }
-          }
-        };
-      }
-
-      if (interactiveType === 'flow') {
-        whatsappPayload = {
-          messaging_product: 'whatsapp',
-          to: recipientNumber,
-          type: 'interactive',
-          interactive: {
-            type: 'flow',
-            body: {
-              text: messageText
-            },
-            action: {
-              name: 'flow',
-              parameters: {
-                flow_message_version: '3',
-                flow_token: params.flowToken || `token_${Date.now()}`,
-                flow_id: params.flowId,
-                flow_cta: params.buttonText || 'Open Form',
-                flow_action: 'navigate',
-                flow_action_payload: {
-                  screen: 'STEP_ONE'
-                }
-              }
-            }
-          }
-        };
-      }
-
-      if (interactiveType === 'cta_url') {
-        whatsappPayload = {
-          messaging_product: 'whatsapp',
-          to: recipientNumber,
-          type: 'interactive',
-          interactive: {
-            type: 'cta_url',
-            body: {
-              text: messageText
-            },
-            action: {
-              name: 'cta_url',
-              parameters: {
-                display_text: buttonParams?.display_text || 'Visit',
-                url: buttonParams?.url || ''
-              }
-            }
-          }
+          interactive: interactiveObj
         };
       }
     }
@@ -571,7 +643,7 @@ export default class BusinessAPIProvider extends BaseProvider {
     else {
       whatsappPayload = await this.buildWhatsAppPayload({
         recipientNumber,
-        messageType,
+        messageType: effectiveMessageType,
         messageText,
         mediaId,
         mediaUrl: finalMediaUrl,
@@ -605,14 +677,18 @@ export default class BusinessAPIProvider extends BaseProvider {
       access_token,
       payload: whatsappPayload
     });
-    const messageMeta = messageType === 'interactive'
+    const messageMeta = effectiveMessageType === 'interactive'
       ? {
-        interactiveType,
-        buttons: interactiveType === 'button' ? buttonParams : undefined,
-        list: interactiveType === 'list' ? listParams : undefined,
-        flowId: interactiveType === 'flow' ? params.flowId : undefined,
-        flowToken: interactiveType === 'flow' ? (whatsappPayload.interactive.action.parameters.flow_token) : undefined,
-        flow_cta: interactiveType === 'flow' ? (params.buttonText || 'Open Form') : undefined,
+        interactiveType: resolvedInteractiveType,
+        buttons: resolvedInteractiveType === 'button' ? buttonParams : undefined,
+        list: resolvedInteractiveType === 'list' ? listParams : undefined,
+        flowId: resolvedInteractiveType === 'flow' ? params.flowId : undefined,
+        flowToken: resolvedInteractiveType === 'flow' ? (whatsappPayload.interactive.action.parameters.flow_token) : undefined,
+        flow_cta: resolvedInteractiveType === 'flow' ? (params.flowCta || params.buttonText || 'Open Form') : undefined,
+        catalogId: ['product', 'product_list'].includes(resolvedInteractiveType) ? params.catalogId : undefined,
+        productRetailerId: resolvedInteractiveType === 'product' ? params.productRetailerId : undefined,
+        sections: resolvedInteractiveType === 'product_list' ? whatsappPayload.interactive.action.sections : undefined,
+        thumbnailProductRetailerId: resolvedInteractiveType === 'catalog_message' ? params.thumbnailProductRetailerId : undefined,
       }
       : null;
 
@@ -638,7 +714,7 @@ export default class BusinessAPIProvider extends BaseProvider {
         recipient_number: recipientNumber,
         contact_id: contact?._id || params.contactId,
         content: contentToStore,
-        message_type: messageType,
+        message_type: effectiveMessageType,
         file_url: localFilePath || finalMediaUrl || null,
         file_type: file?.mimetype || null,
         from_me: true,
@@ -658,7 +734,7 @@ export default class BusinessAPIProvider extends BaseProvider {
       messageId: savedMessage ? savedMessage._id.toString() : apiResponse.messages?.[0]?.id || null,
       waMessageId: savedMessage ? savedMessage.wa_message_id : apiResponse.messages?.[0]?.id || null,
       recipientNumber,
-      messageType,
+      messageType: effectiveMessageType,
       timestamp: new Date(),
       apiResponse,
       provider: 'business_api'

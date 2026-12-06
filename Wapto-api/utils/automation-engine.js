@@ -1,9 +1,11 @@
-import { AutomationFlow, AutomationExecution, Contact, EcommerceOrder, Message, WhatsappPhoneNumber, Template, Tag, ContactTag, ChatAssignment, Chatbot } from '../models/index.js';
+import mongoose from 'mongoose';
+import { AutomationFlow, AutomationExecution, Contact, EcommerceOrder, EcommerceCatalog, Message, WhatsappPhoneNumber, Template, Tag, ContactTag, ChatAssignment, Chatbot, AIModel } from '../models/index.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
 import { getSheetsClient, getCalendarClient, handleGoogleApiError } from './google-api-helper.js';
 import { PROVIDER_TYPES } from '../services/whatsapp/unified-whatsapp.service.js';
 import appointmentService from '../services/appointment.service.js';
 import automationCache from './automation-cache.js';
+import { callAIModel } from './ai-utils.js';
 import { v4 as uuidv4 } from 'uuid';
 import { normalizeStoredPhone } from './phone-normalization.js';
 
@@ -11,7 +13,9 @@ import { normalizeStoredPhone } from './phone-normalization.js';
 class AutomationEngine {
   constructor() {
     this.runningExecutions = new Map();
+    this.executionLogMap = new WeakMap();
     this.eventListeners = new Map();
+    this.callAIModel = callAIModel;
     this.initializeEventListeners();
   }
 
@@ -22,6 +26,7 @@ class AutomationEngine {
     this.eventListeners.set('contact_joined', this.handleContactJoined.bind(this));
     this.eventListeners.set('status_update', this.handleStatusUpdate.bind(this));
     this.eventListeners.set('order_received', this.handleOrderReceived.bind(this));
+    this.eventListeners.set('form_submitted', this.handleFormSubmitted.bind(this));
 
     console.log('Automation engine event listeners initialized:', Array.from(this.eventListeners.keys()));
   }
@@ -67,6 +72,10 @@ class AutomationEngine {
             await this.executeFlow(flow, {
               event_type: 'order_received',
               ...eventData,
+              customer_name: eventData.customer_name || contact?.name || contact?.push_name || eventData.senderNumber,
+              customer_phone: eventData.customer_phone || eventData.senderNumber,
+              order_text: eventData.order_text ?? '',
+              items: Array.isArray(eventData.items) ? eventData.items : [],
               contact,
               timestamp: new Date()
             });
@@ -89,6 +98,10 @@ class AutomationEngine {
       total_price: eventData.total_price,
       currency: eventData.currency,
       items_count: eventData.items_count,
+      items: eventData.items,
+      customer_name: eventData.customer_name,
+      customer_phone: eventData.customer_phone,
+      order_text: eventData.order_text,
       senderNumber: eventData.senderNumber,
       recipientNumber: eventData.recipientNumber,
       contactId: eventData.contactId,
@@ -104,6 +117,108 @@ class AutomationEngine {
 
       const result = this.evaluateCondition(conditions, dataObject);
       if (result) return true;
+    }
+
+    return false;
+  }
+
+  async handleFormSubmitted(eventData) {
+    try {
+      console.log('=====================handleFormSubmitted called', eventData);
+      const { userId } = eventData;
+
+      let contact = null;
+      try {
+        if (eventData.contactId) {
+          contact = await Contact.findOne({
+            _id: eventData.contactId,
+            created_by: userId,
+            deleted_at: null
+          }).lean();
+        } else if (eventData.senderNumber) {
+          contact = await Contact.findOne({
+            phone_number: eventData.senderNumber,
+            created_by: userId,
+            deleted_at: null
+          }).lean();
+        }
+      } catch (contactErr) {
+        console.warn('Failed to load contact for form_submitted:', contactErr.message);
+      }
+
+      const triggers = await automationCache.getUserActiveFlows(userId);
+      const formTriggers = triggers.filter((t, i, arr) =>
+        t.event_type === 'form_submitted' &&
+        arr.findIndex(tt => String(tt.flow_id) === String(t.flow_id) && tt.event_type === 'form_submitted') === i
+      );
+
+      for (const trigger of formTriggers) {
+        let flow = automationCache.getFlow(trigger.flow_id.toString());
+        if (!flow) {
+          flow = await AutomationFlow.findById(trigger.flow_id).populate('user_id').lean();
+          if (flow) {
+            automationCache.setFlow(trigger.flow_id.toString(), flow);
+          }
+        }
+
+        if (flow && flow.is_active && !flow.deleted_at) {
+          const shouldExecute = this.checkFormTriggerConditions(flow, eventData);
+          if (shouldExecute) {
+            await this.executeFlow(flow, {
+              event_type: 'form_submitted',
+              ...eventData,
+              contact,
+              timestamp: eventData.timestamp || new Date()
+            });
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Error handling form_submitted event:', error);
+    }
+  }
+
+  checkFormTriggerConditions(flow, eventData) {
+    const triggers = (flow.triggers || []).filter(t => t.event_type === 'form_submitted');
+
+    const dataObject = {
+      eventType: 'formSubmitted',
+      event_type: 'form_submitted',
+      form_id: eventData.form_id,
+      flow_id: eventData.flow_id,
+      flow_token: eventData.flow_token,
+      submission_id: eventData.submission_id,
+      data: eventData.data,
+      fields: eventData.fields,
+      senderNumber: eventData.senderNumber,
+      recipientNumber: eventData.recipientNumber,
+      contactId: eventData.contactId,
+      userId: eventData.userId,
+      whatsappPhoneNumberId: eventData.whatsappPhoneNumberId
+    };
+
+    for (const trigger of triggers) {
+      const conditions = trigger.conditions || {};
+      if (Array.isArray(conditions)) {
+        if (conditions.length === 0 || conditions.every(c => this.evaluateCondition(c, dataObject))) {
+          return true;
+        }
+        continue;
+      }
+
+      if (Object.keys(conditions).length === 0) {
+        return true;
+      }
+
+      if (!conditions.field && !conditions.operator) {
+        const allMatch = Object.entries(conditions).every(([k, v]) => this.getNestedValue(dataObject, k) == v);
+        if (allMatch) return true;
+        continue;
+      }
+
+      if (this.evaluateCondition(conditions, dataObject)) {
+        return true;
+      }
     }
 
     return false;
@@ -171,9 +286,20 @@ class AutomationEngine {
       }).sort({ updated_at: -1 });
 
       if (waitingExecution) {
-        console.log(`Found waiting execution ${waitingExecution._id} for ${senderNumber}. Resuming...`);
+        console.log(`Found waiting execution ${waitingExecution._id} for ${senderNumber}. Checking timeout & resuming...`);
         const flow = await AutomationFlow.findById(waitingExecution.flow_id).populate('user_id').lean();
-        if (flow) {
+        if (!flow) {
+          await AutomationExecution.findByIdAndUpdate(waitingExecution._id, {
+            status: 'failed',
+            waiting_for_node_id: null,
+            next_node_id: null,
+            contact_identifier: null,
+            completed_at: new Date(),
+            error: 'Associated flow not found'
+          });
+        } else if (await this.isWaitingExecutionExpired(flow, waitingExecution)) {
+          console.log(`Waiting execution ${waitingExecution._id} timed out; allowing fresh trigger matching.`);
+        } else {
           return await this.resumeExecution(flow, waitingExecution, eventData, normalizedMessagePayload);
         }
       }
@@ -288,6 +414,7 @@ class AutomationEngine {
       const result = await this.processWorkflow(flow, execution, inputData);
 
       if (result.status === 'waiting') {
+        this.runningExecutions.delete(executionId);
         return result;
       }
 
@@ -326,12 +453,16 @@ class AutomationEngine {
   async processWorkflow(flow, execution, inputData) {
     const startTime = Date.now();
     const executionLog = [];
+    const executionId = execution?._id || null;
+    if (executionId) {
+      this.executionLogMap.set(executionLog, executionId);
+    }
     let currentData = { ...inputData };
 
     const startNodes = this.getStartNodes(flow);
     for (const node of startNodes) {
 
-        const nodeResult = await this.executeNode(node, flow, currentData, executionLog);
+        const nodeResult = await this.executeNode(node, flow, currentData, executionLog, executionId);
         if (nodeResult.status === 'waiting') {
           return { success: true, status: 'waiting', output: currentData, executionLog };
         }
@@ -342,7 +473,7 @@ class AutomationEngine {
             userId: currentData.userId || inputData.userId || inputData.user_id
           };
 
-          const workflowResult = await this.processConnectedNodes(flow, node, currentData, executionLog, inputData);
+          const workflowResult = await this.processConnectedNodes(flow, node, currentData, executionLog, inputData, executionId);
           if (workflowResult && workflowResult.status === 'waiting') {
             return workflowResult;
           }
@@ -370,7 +501,7 @@ class AutomationEngine {
   }
 
 
-  async processConnectedNodes(flow, currentNode, currentData, executionLog, originalInputData = {}) {
+  async processConnectedNodes(flow, currentNode, currentData, executionLog, originalInputData = {}, executionId = null) {
     const nextHandle = currentData.__nextHandle || null;
     if (nextHandle) {
       delete currentData.__nextHandle;
@@ -379,7 +510,7 @@ class AutomationEngine {
     const connectedNodes = this.getConnectedNodes(flow, currentNode.id, nextHandle);
 
     for (const node of connectedNodes) {
-      const nodeResult = await this.executeNode(node, flow, currentData, executionLog);
+      const nodeResult = await this.executeNode(node, flow, currentData, executionLog, executionId);
       if (nodeResult.status === 'waiting') {
         return { success: true, status: 'waiting', output: currentData, executionLog };
       }
@@ -390,9 +521,35 @@ class AutomationEngine {
           userId: currentData.userId || originalInputData.userId || originalInputData.user_id
         };
 
-        const result = await this.processConnectedNodes(flow, node, updatedData, executionLog, originalInputData);
+        const result = await this.processConnectedNodes(flow, node, updatedData, executionLog, originalInputData, executionId);
         if (result && result.status === 'waiting') {
           return result;
+        }
+      } else if (node.type === 'api' || node.type === 'webhook') {
+        const conditionChildren = this.getConnectedNodes(flow, node.id).filter(n => n.type === 'condition');
+        if (conditionChildren.length > 0) {
+          const updatedData = {
+            ...currentData,
+            ...nodeResult.output,
+            userId: currentData.userId || originalInputData.userId || originalInputData.user_id
+          };
+          for (const condNode of conditionChildren) {
+            const condResult = await this.executeNode(condNode, flow, updatedData, executionLog, executionId);
+            if (condResult.status === 'waiting') {
+              return { success: true, status: 'waiting', output: updatedData, executionLog };
+            }
+            if (condResult.success) {
+              const branchData = {
+                ...updatedData,
+                ...condResult.output,
+                userId: updatedData.userId || originalInputData.userId || originalInputData.user_id
+              };
+              const branchResult = await this.processConnectedNodes(flow, condNode, branchData, executionLog, originalInputData, executionId);
+              if (branchResult && branchResult.status === 'waiting') {
+                return branchResult;
+              }
+            }
+          }
         }
       }
     }
@@ -414,7 +571,7 @@ class AutomationEngine {
   }
 
 
-  async executeNode(node, flow, inputData, executionLog) {
+  async executeNode(node, flow, inputData, executionLog, executionId = null) {
     const startTime = Date.now();
     let result = { success: false, output: {} };
 
@@ -458,6 +615,12 @@ class AutomationEngine {
         case 'send_template':
           result = await this.executeSendTemplateNode(node, inputData);
           break;
+        case 'send_catalog':
+          result = await this.executeSendCatalogNode(node, inputData);
+          break;
+        case 'send_flow':
+          result = await this.executeSendFlowNode(node, inputData);
+          break;
         case 'add_tag':
           result = await this.executeAddTagNode(node, inputData);
           break;
@@ -483,7 +646,7 @@ class AutomationEngine {
           result = await this.executeAppointmentFlowNode(node, flow, inputData, executionLog);
           break;
         case 'wait_for_reply':
-          result = await this.executeWaitForReplyNode(node, flow, inputData, executionLog);
+          result = await this.executeWaitForReplyNode(node, flow, inputData, executionLog, executionId);
           break;
       case 'response_saver':
         result = await this.executeResponseSaverNode(node, inputData);
@@ -782,34 +945,125 @@ class AutomationEngine {
   }
 
 
+  resolveTemplateValue(value, data) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      const exactTriple = trimmed.match(/^\{\{\{([^{}]+)\}\}\}$/);
+      const exactDouble = trimmed.match(/^\{\{([^{}]+)\}\}$/);
+      const rawExpr = exactTriple ? exactTriple[1].trim() : (exactDouble ? exactDouble[1].trim() : null);
+
+      if (rawExpr) {
+        const path = rawExpr.startsWith('json ') ? rawExpr.slice(5).trim() : rawExpr;
+        const resolved = this.getNestedValue(data, path);
+        if (resolved !== undefined) {
+          return resolved;
+        }
+        return value;
+      }
+
+      return this.processTemplateString(value, data);
+    }
+
+    if (Array.isArray(value)) {
+      return value.map((item) => this.resolveTemplateValue(item, data));
+    }
+
+    if (value && typeof value === 'object') {
+      const resolvedObj = {};
+      for (const [k, v] of Object.entries(value)) {
+        resolvedObj[k] = this.resolveTemplateValue(v, data);
+      }
+      return resolvedObj;
+    }
+
+    return value;
+  }
+
+  resolveRequestBody(body, data) {
+    if (body === undefined || body === null) {
+      return null;
+    }
+
+    if (typeof body === 'string') {
+      const trimmed = body.trim();
+      if (!trimmed) return null;
+      try {
+        const parsed = JSON.parse(body);
+        return JSON.stringify(this.resolveTemplateValue(parsed, data));
+      } catch {
+        return this.processTemplateString(body, data);
+      }
+    }
+
+    return JSON.stringify(this.resolveTemplateValue(body, data));
+  }
+
+  async attachWhatsappTarget(messageParams, inputData) {
+    if (inputData.whatsappPhoneNumberId) {
+      const whatsappPhoneNumber = await WhatsappPhoneNumber.findById(inputData.whatsappPhoneNumberId)
+        .populate('waba_id')
+        .lean();
+
+      if (whatsappPhoneNumber && whatsappPhoneNumber.waba_id) {
+        messageParams.whatsappPhoneNumber = whatsappPhoneNumber;
+      }
+    } else if (inputData.whatsappConnectionId) {
+      messageParams.connectionId = inputData.whatsappConnectionId;
+    }
+  }
+
   async executeWebhookNode(node, inputData) {
-    const { url, method, headers, body } = node.parameters || {};
+    const { url, method, headers, body, response_mapping } = node.parameters || {};
 
     if (!url) {
       return { success: false, output: inputData, error: 'Webhook URL is required' };
     }
 
     try {
-
-      const processedBody = this.processTemplateString(JSON.stringify(body || {}), inputData);
+      const httpMethod = (method || 'POST').toUpperCase();
+      const processedBody = httpMethod !== 'GET' && httpMethod !== 'HEAD'
+        ? this.resolveRequestBody(body !== undefined ? body : {}, inputData)
+        : null;
       const processedUrl = this.processTemplateString(url, inputData);
       const processedHeaders = this.processHeaders(headers || {}, inputData);
+      const hasContentType = Object.keys(processedHeaders).some(k => k.toLowerCase() === 'content-type');
+      if (processedBody && !hasContentType) {
+        processedHeaders['Content-Type'] = 'application/json';
+      }
 
       const response = await fetch(processedUrl, {
-        method: method || 'POST',
+        method: httpMethod,
         headers: processedHeaders,
-        body: processedBody
+        body: processedBody !== null ? processedBody : undefined
       });
 
       const responseText = await response.text();
       const responseJson = this.isJsonString(responseText) ? JSON.parse(responseText) : responseText;
 
+      const variableOutputs = {};
+      if (Array.isArray(response_mapping)) {
+        for (const mapping of response_mapping) {
+          if (!mapping || !mapping.response_path || !mapping.variable_name) continue;
+          variableOutputs[mapping.variable_name] = this.getNestedValue(responseJson, mapping.response_path);
+        }
+      }
+
       return {
         success: response.ok,
-        output: { ...inputData, webhook_response: responseJson, webhook_status: response.status }
+        output: {
+          ...inputData,
+          ...variableOutputs,
+          webhook_ok: response.ok,
+          webhook_response: responseJson,
+          webhook_status: response.status
+        }
       };
     } catch (error) {
-      return { success: false, output: inputData, error: error.message };
+      return {
+        success: false,
+        output: { ...inputData, webhook_ok: false, webhook_status: 0, webhook_error: error.message },
+        error: error.message
+      };
     }
   }
 
@@ -819,15 +1073,22 @@ class AutomationEngine {
       return template;
     }
 
+    const formatValue = (value) => {
+      if (value === null) return 'null';
+      if (typeof value === 'object') {
+        return JSON.stringify(value);
+      }
+      return String(value);
+    };
 
     let result = template.replace(/\{\{\{([^{}]+)\}\}\}/g, (match, path) => {
       const value = this.getNestedValue(data, path.trim());
-      return value !== undefined ? value : match;
+      return value !== undefined ? formatValue(value) : match;
     });
 
     result = result.replace(/\{\{([^{}]+)\}\}/g, (match, path) => {
       const value = this.getNestedValue(data, path.trim());
-      return value !== undefined ? value : match;
+      return value !== undefined ? formatValue(value) : match;
     });
 
     return result;
@@ -854,20 +1115,117 @@ class AutomationEngine {
 
 
   async executeAIResponseNode(node, inputData) {
-    const { ai_model, prompt_template, api_key } = node.parameters || {};
+    const {
+      ai_model,
+      model_id,
+      prompt_template,
+      api_key,
+      chatbot_id,
+      output_variable = 'ai_response',
+      parse_json = false
+    } = node.parameters || {};
 
-    if (!ai_model || !prompt_template) {
+    const modelRef = ai_model || model_id;
+    if (!modelRef || !prompt_template) {
       return { success: false, output: inputData, error: 'AI model and prompt are required' };
     }
 
-    try {
-      const processedPrompt = this.processTemplateString(prompt_template, inputData);
+    const userId = inputData.userId || inputData.user_id || null;
+    const outputVar = (output_variable && String(output_variable).trim()) || 'ai_response';
 
-      const aiResponse = `AI response for: ${processedPrompt.substring(0, 50)}...`;
+    try {
+      let modelDoc = null;
+      let chatbotDoc = null;
+
+      if (typeof modelRef === 'object' && modelRef !== null && modelRef.model_id) {
+        modelDoc = modelRef;
+      } else if (mongoose.Types.ObjectId.isValid(modelRef)) {
+        modelDoc = await AIModel.findOne({ _id: modelRef, deleted_at: null }).lean();
+        if (!modelDoc) {
+          chatbotDoc = await Chatbot.findOne({ _id: modelRef, deleted_at: null }).populate('ai_model').lean();
+          if (chatbotDoc?.ai_model) {
+            modelDoc = chatbotDoc.ai_model;
+          }
+        }
+      }
+
+      if (!modelDoc && typeof modelRef === 'string') {
+        modelDoc = await AIModel.findOne({
+          $or: [{ model_id: modelRef }, { name: modelRef }],
+          deleted_at: null
+        }).lean();
+      }
+
+      if (!modelDoc) {
+        return { success: false, output: inputData, error: `AI model not found: ${modelRef}` };
+      }
+
+      if (!chatbotDoc && chatbot_id && mongoose.Types.ObjectId.isValid(chatbot_id)) {
+        chatbotDoc = await Chatbot.findOne({ _id: chatbot_id, deleted_at: null }).lean();
+      }
+
+      let resolvedApiKey = api_key ? this.processTemplateString(String(api_key), inputData) : null;
+      if (!resolvedApiKey && chatbotDoc?.api_key) {
+        resolvedApiKey = chatbotDoc.api_key;
+      }
+      if (!resolvedApiKey && modelDoc.config?.api_key) {
+        resolvedApiKey = modelDoc.config.api_key;
+      }
+      if (!resolvedApiKey && modelDoc.encrypted_config) {
+        resolvedApiKey = modelDoc.encrypted_config instanceof Map
+          ? modelDoc.encrypted_config.get('api_key')
+          : modelDoc.encrypted_config.api_key;
+      }
+      if (!resolvedApiKey && userId && modelDoc._id) {
+        const userChatbot = await Chatbot.findOne({
+          user_id: userId,
+          ai_model: modelDoc._id,
+          deleted_at: null
+        }).lean();
+        if (userChatbot?.api_key) {
+          resolvedApiKey = userChatbot.api_key;
+        }
+      }
+
+      if (!resolvedApiKey) {
+        return { success: false, output: inputData, error: 'API key is required for AI response node' };
+      }
+
+      const processedPrompt = this.processTemplateString(prompt_template, inputData);
+      const aiReplyText = await this.callAIModel(userId, modelDoc, resolvedApiKey, processedPrompt);
+
+      if (parse_json) {
+        const rawText = String(aiReplyText ?? '').trim();
+        const fencedMatch = rawText.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+        const jsonCandidate = fencedMatch && fencedMatch[1] ? fencedMatch[1].trim() : rawText;
+
+        try {
+          const parsed = JSON.parse(jsonCandidate);
+          return {
+            success: true,
+            output: {
+              ...inputData,
+              [outputVar]: parsed,
+              ai_response_raw: aiReplyText,
+              ai_parse_error: null
+            }
+          };
+        } catch (parseError) {
+          return {
+            success: true,
+            output: {
+              ...inputData,
+              [outputVar]: aiReplyText,
+              ai_response_raw: aiReplyText,
+              ai_parse_error: parseError.message
+            }
+          };
+        }
+      }
 
       return {
         success: true,
-        output: { ...inputData, ai_response: aiResponse }
+        output: { ...inputData, [outputVar]: aiReplyText }
       };
     } catch (error) {
       return { success: false, output: inputData, error: error.message };
@@ -942,17 +1300,65 @@ class AutomationEngine {
             id: this.processTemplateString(btn.id, inputData)
           }));
         } else if (interactive_type === 'list' && list_params) {
+          let resolvedItems = [];
+
+          if (list_params.dynamic_items_path) {
+            const dynamicSource = this.getNestedValue(inputData, list_params.dynamic_items_path);
+            if (Array.isArray(dynamicSource)) {
+              const titleField = list_params.title_field || 'name';
+              const descriptionField = list_params.description_field || 'description';
+              const idField = list_params.id_field || 'id';
+              const filterField = list_params.filter_field;
+              const filterValue = list_params.filter_value;
+              const filterOperator = list_params.filter_operator || (list_params.filter_exclude ? 'not_equals' : 'equals');
+
+              let filtered = dynamicSource;
+              if (filterField) {
+                filtered = dynamicSource.filter((item) => {
+                  const val = this.getNestedValue(item, filterField);
+                  if (filterValue === undefined || filterValue === '') {
+                    return Boolean(val);
+                  }
+                  if (filterOperator === 'not_equals' || filterOperator === '!=') {
+                    return val != filterValue;
+                  }
+                  return val == filterValue;
+                });
+              }
+
+              resolvedItems = filtered.slice(0, 10).map((item, idx) => {
+                const rawTitle = this.getNestedValue(item, titleField) ?? item?.title ?? item?.name ?? `Item ${idx + 1}`;
+                const rawDesc = this.getNestedValue(item, descriptionField) ?? item?.description ?? '';
+                const rawId = this.getNestedValue(item, idField) ?? item?.id ?? rawTitle ?? `item_${idx}`;
+                return {
+                  title: String(rawTitle).trim().slice(0, 24),
+                  description: String(rawDesc ?? '').trim().slice(0, 72),
+                  id: String(rawId).trim().slice(0, 200)
+                };
+              });
+            }
+          }
+
+          if (resolvedItems.length === 0 && Array.isArray(list_params.items) && !list_params.dynamic_items_path) {
+            resolvedItems = list_params.items.slice(0, 10).map((item, idx) => {
+              const title = this.processTemplateString(item.title || `Item ${idx + 1}`, inputData);
+              const description = this.processTemplateString(item.description || '', inputData);
+              const id = this.processTemplateString(item.id || item.title || `item_${idx}`, inputData);
+              return {
+                title: String(title).trim().slice(0, 24),
+                description: String(description).trim().slice(0, 72),
+                id: String(id).trim().slice(0, 200)
+              };
+            });
+          }
+
           messageParams.listParams = {
             header: this.processTemplateString(list_params.header || '', inputData),
             body: this.processTemplateString(list_params.body || message_template || '', inputData),
             footer: this.processTemplateString(list_params.footer || '', inputData),
             buttonTitle: this.processTemplateString(list_params.buttonTitle || 'Select', inputData),
             sectionTitle: this.processTemplateString(list_params.sectionTitle || 'Options', inputData),
-            items: (list_params.items || []).map(item => ({
-              title: this.processTemplateString(item.title, inputData),
-              description: this.processTemplateString(item.description || '', inputData),
-              id: this.processTemplateString(item.id || item.title, inputData)
-            }))
+            items: resolvedItems
           };
         }
       } else if (buttons && Array.isArray(buttons) && buttons.length > 0 && buttons.length <= 3) {
@@ -975,18 +1381,7 @@ class AutomationEngine {
         }
       }
 
-
-      if (inputData.whatsappPhoneNumberId) {
-        const whatsappPhoneNumber = await WhatsappPhoneNumber.findById(inputData.whatsappPhoneNumberId)
-          .populate('waba_id')
-          .lean();
-
-        if (whatsappPhoneNumber && whatsappPhoneNumber.waba_id) {
-          messageParams.whatsappPhoneNumber = whatsappPhoneNumber;
-        }
-      } else if (inputData.whatsappConnectionId) {
-        messageParams.connectionId = inputData.whatsappConnectionId;
-      }
+      await this.attachWhatsappTarget(messageParams, inputData);
 
       const result = await unifiedWhatsAppService.sendMessage(userId, messageParams);
 
@@ -998,6 +1393,201 @@ class AutomationEngine {
           sent_to: processedRecipient,
           provider: result.provider,
           message_id: result.messageId
+        }
+      };
+    } catch (error) {
+      return { success: false, output: inputData, error: error.message };
+    }
+  }
+
+  async executeSendCatalogNode(node, inputData) {
+    const {
+      recipient,
+      interactive_type,
+      catalog_type,
+      catalog_id,
+      product_retailer_id,
+      thumbnail_product_retailer_id,
+      header_text,
+      body_text,
+      message_template,
+      footer_text,
+      sections,
+      provider_type
+    } = node.parameters || {};
+
+    if (!recipient) {
+      return { success: false, output: inputData, error: 'Recipient is required for send_catalog node' };
+    }
+
+    const userId = inputData.userId || inputData.user_id;
+    if (!userId) {
+      return { success: false, output: inputData, error: 'User ID is required to send catalog message' };
+    }
+
+    try {
+      const processedRecipient = this.processTemplateString(recipient, inputData);
+
+      let resolvedSections = sections;
+      if (typeof sections === 'string') {
+        resolvedSections = this.resolveTemplateValue(sections, inputData);
+      } else if (Array.isArray(sections)) {
+        resolvedSections = sections.map((sec) => {
+          const rawItems = Array.isArray(sec?.product_items)
+            ? sec.product_items
+            : (Array.isArray(sec?.items) ? sec.items : []);
+          return {
+            title: this.processTemplateString(sec?.title || 'Products', inputData),
+            product_items: rawItems.map((item) => ({
+              product_retailer_id: this.processTemplateString(
+                typeof item === 'string'
+                  ? item
+                  : (item?.product_retailer_id || item?.retailer_id || item?.id || ''),
+                inputData
+              )
+            })).filter((it) => Boolean(it.product_retailer_id))
+          };
+        });
+      }
+
+      const interactiveType = interactive_type || catalog_type || (
+        Array.isArray(resolvedSections) && resolvedSections.length > 0
+          ? 'product_list'
+          : (product_retailer_id ? 'product' : 'catalog_message')
+      );
+
+      let resolvedCatalogId = catalog_id ? this.processTemplateString(String(catalog_id), inputData) : null;
+      if (!resolvedCatalogId && ['product', 'product_list'].includes(interactiveType)) {
+        const activeCatalog = await EcommerceCatalog.findOne({
+          user_id: userId,
+          is_active: true,
+          deleted_at: null
+        }).lean();
+        if (activeCatalog?.catalog_id) {
+          resolvedCatalogId = activeCatalog.catalog_id;
+        }
+      }
+
+      const resolvedProductRetailerId = product_retailer_id
+        ? this.processTemplateString(String(product_retailer_id), inputData)
+        : undefined;
+      const resolvedThumbnailId = thumbnail_product_retailer_id
+        ? this.processTemplateString(String(thumbnail_product_retailer_id), inputData)
+        : undefined;
+
+      const messageParams = {
+        recipientNumber: processedRecipient,
+        messageType: 'interactive',
+        interactiveType,
+        catalogId: resolvedCatalogId,
+        productRetailerId: resolvedProductRetailerId,
+        thumbnailProductRetailerId: resolvedThumbnailId,
+        headerText: header_text ? this.processTemplateString(header_text, inputData) : undefined,
+        messageText: this.processTemplateString(body_text || message_template || '', inputData),
+        footerText: footer_text ? this.processTemplateString(footer_text, inputData) : undefined,
+        sections: Array.isArray(resolvedSections) ? resolvedSections : undefined,
+        providerType: provider_type || PROVIDER_TYPES.BUSINESS_API
+      };
+
+      await this.attachWhatsappTarget(messageParams, inputData);
+
+      const result = await unifiedWhatsAppService.sendMessage(userId, messageParams);
+
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          catalog_sent: true,
+          interactive_type: interactiveType,
+          sent_to: processedRecipient,
+          provider: result?.provider,
+          message_id: result?.messageId
+        }
+      };
+    } catch (error) {
+      return { success: false, output: inputData, error: error.message };
+    }
+  }
+
+  async executeSendFlowNode(node, inputData) {
+    const {
+      recipient,
+      flow_id,
+      flow_cta,
+      body_text,
+      header_text,
+      footer_text,
+      screen_name,
+      flow_data,
+      flow_token,
+      provider_type
+    } = node.parameters || {};
+
+    if (!recipient) {
+      return { success: false, output: inputData, error: 'Recipient is required for send_flow node' };
+    }
+    if (!flow_id) {
+      return { success: false, output: inputData, error: 'flow_id is required for send_flow node' };
+    }
+
+    const userId = inputData.userId || inputData.user_id;
+    if (!userId) {
+      return { success: false, output: inputData, error: 'User ID is required to send WhatsApp Flow' };
+    }
+
+    try {
+      const processedRecipient = this.processTemplateString(recipient, inputData);
+      const processedFlowId = this.processTemplateString(String(flow_id), inputData);
+      const processedFlowCta = this.processTemplateString(flow_cta || 'Open Form', inputData);
+      const processedBodyText = this.processTemplateString(body_text || 'Please complete the form', inputData);
+      const processedHeaderText = header_text ? this.processTemplateString(header_text, inputData) : undefined;
+      const processedFooterText = footer_text ? this.processTemplateString(footer_text, inputData) : undefined;
+      const processedScreenName = screen_name ? this.processTemplateString(screen_name, inputData) : 'STEP_ONE';
+      const processedFlowToken = flow_token ? this.processTemplateString(flow_token, inputData) : undefined;
+
+      let resolvedFlowData = undefined;
+      if (flow_data !== undefined && flow_data !== null) {
+        if (typeof flow_data === 'string') {
+          const parsedOrResolved = this.resolveTemplateValue(flow_data, inputData);
+          if (typeof parsedOrResolved === 'string') {
+            resolvedFlowData = this.isJsonString(parsedOrResolved) ? JSON.parse(parsedOrResolved) : undefined;
+          } else if (typeof parsedOrResolved === 'object') {
+            resolvedFlowData = parsedOrResolved;
+          }
+        } else if (typeof flow_data === 'object') {
+          resolvedFlowData = this.resolveTemplateValue(flow_data, inputData);
+        }
+      }
+
+      const messageParams = {
+        recipientNumber: processedRecipient,
+        messageType: 'interactive',
+        interactiveType: 'flow',
+        flowId: processedFlowId,
+        flowCta: processedFlowCta,
+        buttonText: processedFlowCta,
+        messageText: processedBodyText,
+        headerText: processedHeaderText,
+        footerText: processedFooterText,
+        screenName: processedScreenName,
+        flowData: resolvedFlowData,
+        flowToken: processedFlowToken,
+        providerType: provider_type || PROVIDER_TYPES.BUSINESS_API
+      };
+
+      await this.attachWhatsappTarget(messageParams, inputData);
+
+      const result = await unifiedWhatsAppService.sendMessage(userId, messageParams);
+
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          flow_sent: true,
+          flow_id: processedFlowId,
+          sent_to: processedRecipient,
+          provider: result?.provider,
+          message_id: result?.messageId
         }
       };
     } catch (error) {
@@ -1381,14 +1971,21 @@ class AutomationEngine {
     }
 
     try {
+      const httpMethod = (method || 'GET').toUpperCase();
       const processedUrl = this.processTemplateString(url, inputData);
       const processedHeaders = this.processHeaders(headers || {}, inputData);
-      const processedBody = body ? this.processTemplateString(JSON.stringify(body), inputData) : null;
+      const processedBody = httpMethod !== 'GET' && httpMethod !== 'HEAD'
+        ? this.resolveRequestBody(body, inputData)
+        : null;
+      const hasContentType = Object.keys(processedHeaders).some(k => k.toLowerCase() === 'content-type');
+      if (processedBody && !hasContentType) {
+        processedHeaders['Content-Type'] = 'application/json';
+      }
 
       const response = await fetch(processedUrl, {
-        method: method || 'GET',
+        method: httpMethod,
         headers: processedHeaders,
-        body: processedBody && method !== 'GET' ? processedBody : undefined
+        body: processedBody !== null ? processedBody : undefined
       });
 
       const responseText = await response.text();
@@ -1439,12 +2036,17 @@ class AutomationEngine {
           ...variableOutputs,
           contact: updatedContact,
           contactId: updatedContact?._id?.toString() || contactId,
+          api_ok: response.ok,
           api_status: response.status,
           api_response: apiResponse
         }
       };
     } catch (error) {
-      return { success: false, output: inputData, error: error.message };
+      return {
+        success: false,
+        output: { ...inputData, api_ok: false, api_status: 0, api_error: error.message },
+        error: error.message
+      };
     }
   }
 
@@ -1513,18 +2115,18 @@ class AutomationEngine {
   }
 
 
-  async executeWaitForReplyNode(node, flow, inputData, executionLog) {
+  async executeWaitForReplyNode(node, flow, inputData, executionLog, executionId = null) {
     const { variable_name = 'last_user_message' } = node.parameters || {};
 
     const nextNodes = this.getConnectedNodes(flow, node.id);
     const nextNodeId = nextNodes.length > 0 ? nextNodes[0].id : null;
 
-    const executionId = this.findExecutionIdByLog(executionLog);
-    if (!executionId) {
+    const resolvedExecutionId = executionId || this.findExecutionIdByLog(executionLog);
+    if (!resolvedExecutionId) {
       return { success: false, error: 'Could not find active execution' };
     }
 
-    await AutomationExecution.findByIdAndUpdate(executionId, {
+    await AutomationExecution.findByIdAndUpdate(resolvedExecutionId, {
       status: 'waiting',
       next_node_id: nextNodeId,
       waiting_for_node_id: node.id,
@@ -1532,30 +2134,69 @@ class AutomationEngine {
       input_data: inputData
     });
 
-    console.log(`Execution ${executionId} is now waiting for reply from ${inputData.senderNumber}. Next node: ${nextNodeId}`);
+    console.log(`Execution ${resolvedExecutionId} is now waiting for reply from ${inputData.senderNumber}. Next node: ${nextNodeId}`);
 
     return { success: true, status: 'waiting', output: inputData };
   }
 
 
   findExecutionIdByLog(executionLog) {
-    for (const [key, value] of this.runningExecutions.entries()) {
-      return value;
+    if (executionLog && typeof executionLog === 'object') {
+      const mapped = this.executionLogMap.get(executionLog);
+      if (mapped) return mapped;
     }
     return null;
+  }
+
+
+  async isWaitingExecutionExpired(flow, execution) {
+    if (!execution) return false;
+    const waitingNode = (flow?.nodes || []).find(n => n.id === execution.waiting_for_node_id);
+    const rawTimeout = waitingNode?.parameters?.timeout_hours;
+    const timeoutHours = rawTimeout !== undefined && rawTimeout !== null ? Number(rawTimeout) : 24;
+
+    if (!Number.isFinite(timeoutHours) || timeoutHours <= 0) {
+      return false;
+    }
+
+    const lastUpdatedRaw = execution.updated_at || execution.started_at || execution.created_at;
+    if (!lastUpdatedRaw) return false;
+
+    const elapsedMs = Date.now() - new Date(lastUpdatedRaw).getTime();
+    if (elapsedMs > timeoutHours * 3600 * 1000) {
+      await AutomationExecution.findByIdAndUpdate(execution._id, {
+        status: 'timed_out',
+        waiting_for_node_id: null,
+        next_node_id: null,
+        contact_identifier: null,
+        completed_at: new Date(),
+        error: `Timed out after ${timeoutHours} hours`
+      });
+      return true;
+    }
+
+    return false;
   }
 
 
   async resumeExecution(flow, execution, eventData, messagePayload) {
     console.log(`Resuming automation execution ${execution._id}`);
 
+    if (await this.isWaitingExecutionExpired(flow, execution)) {
+      console.log(`Execution ${execution._id} timed out before resume.`);
+      return { success: false, timed_out: true };
+    }
+
     const waitingNode = flow.nodes.find(n => n.id === execution.waiting_for_node_id);
     const variableName = waitingNode?.parameters?.variable_name || 'last_user_message';
 
     const messageText = typeof eventData.message === 'string' ? eventData.message : eventData.message?.text?.body || '';
+    const interactiveId = eventData.interactive_id ?? null;
     const currentData = {
       ...execution.input_data,
       [variableName]: messageText,
+      [`${variableName}_id`]: interactiveId,
+      interactive_id: interactiveId,
       last_message: messageText,
       message: messageText, // patch for failing flow after whatsapp button click
       messagePayload
@@ -1563,7 +2204,9 @@ class AutomationEngine {
 
     await AutomationExecution.findByIdAndUpdate(execution._id, {
       status: 'running',
-      contact_identifier: null
+      contact_identifier: null,
+      waiting_for_node_id: null,
+      next_node_id: null
     });
 
     const nextNodeId = execution.next_node_id;
@@ -1571,6 +2214,7 @@ class AutomationEngine {
       console.log('No next node to execute after resume');
       await AutomationExecution.findByIdAndUpdate(execution._id, {
         status: 'success',
+        output_data: currentData,
         completed_at: new Date()
       });
       return { success: true };
@@ -1583,34 +2227,60 @@ class AutomationEngine {
         status: 'failed',
         error: `Next node ${nextNodeId} not found in flow (flow may have been updated)`,
         contact_identifier: null,
+        waiting_for_node_id: null,
+        next_node_id: null,
         completed_at: new Date()
       });
       return { success: false, stale: true };
     }
 
     const executionLog = execution.execution_log || [];
+    this.executionLogMap.set(executionLog, execution._id);
     const executionId = uuidv4();
     this.runningExecutions.set(executionId, execution._id);
 
     const startTime = Date.now();
-    const nodeResult = await this.executeNode(nextNode, flow, currentData, executionLog);
+    const nodeResult = await this.executeNode(nextNode, flow, currentData, executionLog, execution._id);
 
     if (nodeResult.status === 'waiting') {
        this.runningExecutions.delete(executionId);
        return { success: true };
     }
 
+    let finalOutput = currentData;
     if (nodeResult.success) {
-      const updatedData = {
+      finalOutput = {
         ...currentData,
         ...nodeResult.output
       };
 
-
-      const connResult = await this.processConnectedNodes(flow, nextNode, updatedData, executionLog, currentData);
+      const connResult = await this.processConnectedNodes(flow, nextNode, finalOutput, executionLog, currentData, execution._id);
       if (connResult && connResult.status === 'waiting') {
         this.runningExecutions.delete(executionId);
         return { success: true };
+      }
+    } else if (nextNode.type === 'api' || nextNode.type === 'webhook') {
+      const conditionChildren = this.getConnectedNodes(flow, nextNode.id).filter(n => n.type === 'condition');
+      if (conditionChildren.length > 0) {
+        finalOutput = {
+          ...currentData,
+          ...nodeResult.output
+        };
+        for (const condNode of conditionChildren) {
+          const condResult = await this.executeNode(condNode, flow, finalOutput, executionLog, execution._id);
+          if (condResult.status === 'waiting') {
+            this.runningExecutions.delete(executionId);
+            return { success: true };
+          }
+          if (condResult.success) {
+            const branchData = { ...finalOutput, ...condResult.output };
+            const branchResult = await this.processConnectedNodes(flow, condNode, branchData, executionLog, currentData, execution._id);
+            if (branchResult && branchResult.status === 'waiting') {
+              this.runningExecutions.delete(executionId);
+              return { success: true };
+            }
+          }
+        }
       }
     }
 
@@ -1619,7 +2289,7 @@ class AutomationEngine {
 
     await AutomationExecution.findByIdAndUpdate(execution._id, {
       status: resultStatus,
-      output_data: currentData,
+      output_data: finalOutput,
       execution_time: executionTime,
       completed_at: new Date(),
       execution_log: executionLog

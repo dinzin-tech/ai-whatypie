@@ -207,7 +207,7 @@ class UnifiedWhatsAppService {
         const catalog = await EcommerceCatalog.findById(replyId);
         if (catalog) {
           messageType = 'catalog';
-          messageParams.catalogId = catalog._id;
+          messageParams.catalogId = catalog.catalog_id || catalog._id?.toString();
         }
       }
     }
@@ -421,6 +421,21 @@ class UnifiedWhatsAppService {
         if (templateForId) {
           messageParams.templateId = templateForId._id;
         }
+      }
+    }
+
+    if (messageType === 'catalog' || messageType === 'interactive') {
+      if (messageParams.catalogId === undefined && messageParams.catalog_id !== undefined) {
+        messageParams.catalogId = messageParams.catalog_id;
+      }
+      if (messageParams.productRetailerId === undefined && messageParams.product_retailer_id !== undefined) {
+        messageParams.productRetailerId = messageParams.product_retailer_id;
+      }
+      if (messageParams.thumbnailProductRetailerId === undefined && messageParams.thumbnail_product_retailer_id !== undefined) {
+        messageParams.thumbnailProductRetailerId = messageParams.thumbnail_product_retailer_id;
+      }
+      if (messageParams.sections === undefined && Array.isArray(params.sections)) {
+        messageParams.sections = params.sections;
       }
     }
 

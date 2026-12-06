@@ -41,6 +41,8 @@ const automationFlowSchema = new mongoose.Schema({
             'ai_response',
             'send_message',
             'send_template',
+            'send_catalog',
+            'send_flow',
             'add_tag',
             'notify_agent',
             'cta_button',
@@ -91,7 +93,7 @@ const automationFlowSchema = new mongoose.Schema({
           enum: [
             'message_received', 'message_sent', 'contact_joined',
             'contact_left', 'status_update', 'webhook_received',
-            'time_based', 'custom_event', 'order_received'
+            'time_based', 'custom_event', 'order_received', 'form_submitted'
           ]
         },
         conditions: {

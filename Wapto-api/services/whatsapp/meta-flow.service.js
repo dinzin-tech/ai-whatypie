@@ -1,4 +1,5 @@
 import { Form, Submission, Contact, Message } from '../../models/index.js';
+import automationEngine from '../../utils/automation-engine.js';
 
 class MetaFlowService {
     async handleFlowSubmission(message, whatsappPhoneNumber, contactDoc) {
@@ -92,6 +93,25 @@ class MetaFlowService {
             );
 
             await Form.findByIdAndUpdate(form._id, { $inc: { "stats.submissions": 1 } });
+
+            try {
+                await automationEngine.triggerEvent('form_submitted', {
+                    form_id: form._id.toString(),
+                    flow_id: flowId,
+                    flow_token: flowToken,
+                    submission_id: submission._id.toString(),
+                    data,
+                    fields: mappedFields,
+                    senderNumber: message.from,
+                    recipientNumber: whatsappPhoneNumber.display_phone_number,
+                    userId: form.user_id.toString(),
+                    whatsappPhoneNumberId: whatsappPhoneNumber._id.toString(),
+                    contactId: contactDoc?._id?.toString() || null,
+                    timestamp: new Date()
+                });
+            } catch (automationError) {
+                console.error('[MetaFlowService] Error triggering form_submitted automation:', automationError);
+            }
 
             return submission;
 
