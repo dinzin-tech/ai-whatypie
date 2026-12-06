@@ -11,9 +11,17 @@ const { default: metaFlowService } = await import('../services/whatsapp/meta-flo
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
 const { getAvailableNodeTypes } = await import('../controllers/automation.controller.js');
 const {
+  buildFiveStarOrderFlow,
+  FIVE_STAR_FLOW_NAME,
+  FIVE_STAR_COMBOS,
+  resolveFiveStarPhone
+} = await import('../scripts/seed-fivestar-order-flow.js');
+const {
   AutomationFlow,
   AutomationExecution,
   Contact,
+  Tag,
+  ContactTag,
   EcommerceOrder,
   EcommerceProduct,
   EcommerceCatalog,
@@ -706,4 +714,238 @@ test('Node types registry exposes send_catalog, send_flow, form_submitted, dynam
   const aiParams = byId.ai_response.parameters.map(p => p.name);
   assert.ok(aiParams.includes('output_variable'));
   assert.ok(aiParams.includes('parse_json'));
+});
+
+test('Five Star No-AI Order Booking flow: schema validation, strict phone scoping, and end-to-end execution', async (t) => {
+  const restores = [];
+  t.after(() => restores.reverse().forEach(fn => fn()));
+
+  const fiveStarPhone = {
+    _id: '507f1f77bcf86cd799439501',
+    user_id: { _id: '507f1f77bcf86cd799439502', email: 'fivestar@example.com' },
+    phone_number_id: 'meta_pn_fivestar',
+    display_phone_number: '919886438778',
+    verified_name: 'Five Star Chicken Nelamangala'
+  };
+  const otherPhone = {
+    _id: '507f1f77bcf86cd799439599',
+    user_id: { _id: '507f1f77bcf86cd799439502', email: 'fivestar@example.com' },
+    phone_number_id: 'meta_pn_other',
+    display_phone_number: '919999999999',
+    verified_name: 'Other Restaurant'
+  };
+
+  // 1. Phone resolver scoping checks
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], {}).length, 1);
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { phone: '919886438778' })[0]._id, fiveStarPhone._id);
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { 'phone-number-id': 'meta_pn_fivestar' })[0]._id, fiveStarPhone._id);
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { email: 'fivestar@example.com' }).length, 2);
+
+  // 2. Mongoose schema validation & structural constraints
+  const flowObj = buildFiveStarOrderFlow(fiveStarPhone);
+  assert.strictEqual(flowObj.name, FIVE_STAR_FLOW_NAME);
+  assert.strictEqual(flowObj.user_id, fiveStarPhone.user_id._id);
+
+  const flowDoc = new AutomationFlow(flowObj);
+  const validationErr = flowDoc.validateSync();
+  assert.strictEqual(validationErr, undefined, `Schema validation failed: ${validationErr?.message}`);
+
+  // No AI nodes and no table_number anywhere
+  assert.strictEqual(flowObj.nodes.some(n => n.type === 'ai_response'), false, 'Flow must contain zero AI nodes');
+  assert.strictEqual(JSON.stringify(flowObj).includes('table_number'), false, 'Flow must not contain table_number');
+
+  // Every wait_for_reply node must have exactly 1 outgoing connection
+  for (const node of flowObj.nodes.filter(n => n.type === 'wait_for_reply')) {
+    const outgoing = flowObj.connections.filter(c => c.source === node.id);
+    assert.strictEqual(outgoing.length, 1, `wait_for_reply node ${node.id} must have exactly 1 outgoing connection`);
+  }
+
+  // Validate Meta WhatsApp button & list character limits
+  for (const node of flowObj.nodes.filter(n => n.type === 'send_message')) {
+    if (node.parameters?.interactive_type === 'button') {
+      assert.ok(node.parameters.button_params.length <= 3, `${node.id} exceeds 3 buttons`);
+      for (const btn of node.parameters.button_params) {
+        assert.ok(btn.title.length <= 20, `Button "${btn.title}" in ${node.id} exceeds 20 chars`);
+      }
+    }
+    if (node.parameters?.interactive_type === 'list') {
+      const items = node.parameters.list_params?.items || [];
+      assert.strictEqual(items.length, FIVE_STAR_COMBOS.length);
+      assert.ok(items.length <= 10, `${node.id} exceeds 10 list rows`);
+      for (const row of items) {
+        assert.ok(row.title.length <= 24, `Row title "${row.title}" exceeds 24 chars`);
+        assert.ok((row.description || '').length <= 72, `Row description "${row.description}" exceeds 72 chars`);
+      }
+    }
+  }
+
+  // 3. Mock DB, fetch, and WhatsApp sender for execution simulation
+  const executionDb = new Map();
+  let execSeq = 0;
+  const sentMessages = [];
+  const fetchCalls = [];
+  let taggedLabel = null;
+
+  restores.push(stubMethod(AutomationExecution, 'create', async (doc) => {
+    const id = `fs_exec_${++execSeq}`;
+    const rec = { _id: id, ...doc, updated_at: new Date(), created_at: new Date() };
+    executionDb.set(id, rec);
+    return rec;
+  }));
+  restores.push(stubMethod(AutomationExecution, 'findByIdAndUpdate', async (id, update) => {
+    const prev = executionDb.get(id) || { _id: id };
+    const next = { ...prev, ...update, updated_at: new Date() };
+    executionDb.set(id, next);
+    return next;
+  }));
+  restores.push(stubMethod(AutomationFlow, 'findByIdAndUpdate', async () => ({})));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findById', () => makeQueryMock(null)));
+  restores.push(stubMethod(Tag, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(Tag, 'create', async (doc) => {
+    taggedLabel = doc.label;
+    return { _id: 'tag_wa_order', ...doc };
+  }));
+  restores.push(stubMethod(Contact, 'findByIdAndUpdate', async () => ({})));
+  restores.push(stubMethod(ContactTag, 'findOneAndUpdate', async () => ({})));
+  restores.push(stubMethod(unifiedWhatsAppService, 'sendMessage', async (userId, params) => {
+    sentMessages.push(params);
+    return { provider: 'business_api', messageId: `msg_${sentMessages.length}` };
+  }));
+  restores.push(stubMethod(globalThis, 'fetch', async (url, init) => {
+    fetchCalls.push({ url, init });
+    if (url.includes('action=menu')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          store_open: true,
+          status_text: 'Open Now',
+          message: 'Serving fresh combos'
+        })
+      };
+    }
+    if (url.includes('action=submit_order')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          order_number: 'FS-1042',
+          bill_url: 'https://fivestarnelamangala.in/bill/FS-1042'
+        })
+      };
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }));
+
+  // 3a. Non-Five-Star phone ID must be rejected by filter_fivestar_phone
+  const nonFiveStarRes = await automationEngine.executeFlow(flowObj, {
+    event_type: 'message_received',
+    message: 'Hi',
+    senderNumber: '919111111111',
+    userId: fiveStarPhone.user_id._id,
+    contactId: 'contact_other',
+    whatsappPhoneNumberId: otherPhone._id
+  });
+  assert.strictEqual(nonFiveStarRes.success, true);
+  assert.strictEqual(fetchCalls.length, 0, 'Non-Five-Star phone must be blocked before calling POS API');
+  assert.strictEqual(sentMessages.length, 0, 'Non-Five-Star phone must not send any messages');
+
+  // 3b. Happy-path Five Star order booking: Hi -> Quick Order -> Beast Feast -> 2 -> Takeaway -> Charan -> Confirm Order
+  const startRes = await automationEngine.executeFlow(flowObj, {
+    event_type: 'message_received',
+    message: 'Hi',
+    senderNumber: '919876543210',
+    userId: fiveStarPhone.user_id._id,
+    contactId: 'contact_fs_1',
+    whatsappPhoneNumberId: fiveStarPhone._id
+  });
+  assert.strictEqual(startRes.status, 'waiting');
+  let activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_mode');
+
+  const steps = [
+    { message: 'Quick Order', interactive_id: 'mode_quick', expectedWait: 'wait_item' },
+    { message: 'Beast Feast Combo', interactive_id: 'combo-beast-feast', expectedWait: 'wait_qty' },
+    { message: '2', interactive_id: 'qty_2', expectedWait: 'wait_order_type' },
+    { message: 'Takeaway', interactive_id: 'type_takeaway', expectedWait: 'wait_name' },
+    { message: 'Charan', interactive_id: null, expectedWait: 'wait_confirm' },
+    { message: 'Confirm Order', interactive_id: 'confirm_order', expectedWait: null }
+  ];
+
+  for (const step of steps) {
+    await automationEngine.resumeExecution(
+      flowObj,
+      activeExec,
+      { message: step.message, interactive_id: step.interactive_id },
+      { messageContext: { text: { body: step.message } } }
+    );
+    activeExec = executionDb.get('fs_exec_2');
+    if (step.expectedWait) {
+      assert.strictEqual(activeExec.status, 'waiting');
+      assert.strictEqual(activeExec.waiting_for_node_id, step.expectedWait);
+    } else {
+      assert.strictEqual(activeExec.status, 'success');
+    }
+  }
+
+  const submitCall = fetchCalls.find(c => c.url.includes('action=submit_order'));
+  assert.ok(submitCall, 'submit_order API must be called');
+  const submittedBody = JSON.parse(submitCall.init.body);
+
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(submittedBody, 'table_number'), false, 'table_number must be omitted');
+  assert.strictEqual(submittedBody.customer_name, 'Charan');
+  assert.strictEqual(submittedBody.customer_phone, '919876543210');
+  assert.strictEqual(submittedBody.order_type, 'takeaway');
+  assert.strictEqual(submittedBody.payment_status, 'unpaid');
+  assert.strictEqual(submittedBody.payment_method, 'cash');
+  assert.deepStrictEqual(submittedBody.items, [
+    {
+      id: 'combo-beast-feast',
+      name: 'Beast Feast Combo',
+      price: '399',
+      quantity: '2'
+    }
+  ]);
+
+  const finalMsg = sentMessages[sentMessages.length - 1];
+  assert.ok(finalMsg.messageText.includes('Token #:'), 'Confirmation must include Token #:');
+  assert.ok(finalMsg.messageText.includes('FS-1042'));
+  assert.ok(finalMsg.messageText.includes('Live Bill:'), 'Confirmation must include Live Bill:');
+  assert.strictEqual(taggedLabel, 'WhatsApp Order');
+
+  // 3c. Verify Dine-In branch sets order_type = "dine-in" without asking table_number
+  await automationEngine.executeFlow(flowObj, {
+    event_type: 'message_received',
+    message: 'order',
+    senderNumber: '919876543211',
+    userId: fiveStarPhone.user_id._id,
+    contactId: 'contact_fs_2',
+    whatsappPhoneNumberId: fiveStarPhone._id
+  });
+  let dineExec = executionDb.get('fs_exec_3');
+  for (const step of [
+    { message: 'Quick Order', interactive_id: 'mode_quick' },
+    { message: 'Pop Star Combo', interactive_id: 'combo-pop-star' },
+    { message: '1', interactive_id: 'qty_1' },
+    { message: 'Dine-In', interactive_id: 'type_dine_in' },
+    { message: 'Priya', interactive_id: null },
+    { message: 'Confirm Order', interactive_id: 'confirm_order' }
+  ]) {
+    await automationEngine.resumeExecution(
+      flowObj,
+      dineExec,
+      { message: step.message, interactive_id: step.interactive_id },
+      { messageContext: { text: { body: step.message } } }
+    );
+    dineExec = executionDb.get('fs_exec_3');
+  }
+  assert.strictEqual(dineExec.status, 'success');
+  const dineSubmitCall = fetchCalls.filter(c => c.url.includes('action=submit_order'))[1];
+  const dineBody = JSON.parse(dineSubmitCall.init.body);
+  assert.strictEqual(dineBody.order_type, 'dine-in');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(dineBody, 'table_number'), false);
+  assert.deepStrictEqual(dineBody.items, [
+    { id: 'combo-pop-star', name: 'Pop Star Combo', price: '249', quantity: '1' }
+  ]);
 });
