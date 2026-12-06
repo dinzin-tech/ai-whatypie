@@ -723,22 +723,23 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
   const fiveStarPhone = {
     _id: '507f1f77bcf86cd799439501',
     user_id: { _id: '507f1f77bcf86cd799439502', email: 'fivestar@example.com' },
-    phone_number_id: 'meta_pn_fivestar',
-    display_phone_number: '919886438778',
+    phone_number_id: '1415694178296038',
+    display_phone_number: '+91 98864 26278',
     verified_name: 'Five Star Chicken Nelamangala'
   };
   const otherPhone = {
     _id: '507f1f77bcf86cd799439599',
     user_id: { _id: '507f1f77bcf86cd799439502', email: 'fivestar@example.com' },
     phone_number_id: 'meta_pn_other',
-    display_phone_number: '919999999999',
+    display_phone_number: '919886438778',
     verified_name: 'Other Restaurant'
   };
 
   // 1. Phone resolver scoping checks
   assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], {}).length, 1);
-  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { phone: '919886438778' })[0]._id, fiveStarPhone._id);
-  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { 'phone-number-id': 'meta_pn_fivestar' })[0]._id, fiveStarPhone._id);
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], {})[0]._id, fiveStarPhone._id);
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { phone: '919886426278' })[0]._id, fiveStarPhone._id);
+  assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { 'phone-number-id': '1415694178296038' })[0]._id, fiveStarPhone._id);
   assert.strictEqual(resolveFiveStarPhone([fiveStarPhone, otherPhone], { email: 'fivestar@example.com' }).length, 2);
 
   // 2. Mongoose schema validation & structural constraints

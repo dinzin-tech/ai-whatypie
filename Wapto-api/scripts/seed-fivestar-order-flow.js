@@ -765,12 +765,23 @@ export function resolveFiveStarPhone(phoneDocs, args = {}) {
     return docs.filter((p) => String(p.user_id?.email || '').trim().toLowerCase() === emailLower);
   }
 
+  // Prefer the exact Five Star Chicken phone_number_id / number (+91 98864 26278)
+  const exactFiveStarMatches = docs.filter((p) => {
+    const digits = normalizeDigits(p.display_phone_number);
+    return (
+      String(p.phone_number_id || '').trim() === '1415694178296038' ||
+      digits.endsWith('9886426278')
+    );
+  });
+  if (exactFiveStarMatches.length > 0) {
+    return exactFiveStarMatches;
+  }
+
   return docs.filter((p) => {
     const digits = normalizeDigits(p.display_phone_number);
     const verified = String(p.verified_name || '');
     return (
       digits.endsWith('9886438778') ||
-      digits.endsWith('9886426278') ||
       /five\s*star/i.test(verified)
     );
   });
@@ -788,8 +799,8 @@ function printAvailablePhones(phoneDocs) {
     );
   }
   console.error('\nRe-run with an explicit selector, e.g.:');
-  console.error('  node scripts/seed-fivestar-order-flow.js --phone=919886438778');
-  console.error('  node scripts/seed-fivestar-order-flow.js --phone-number-id=<META_PHONE_NUMBER_ID>');
+  console.error('  node scripts/seed-fivestar-order-flow.js --phone-number-id=1415694178296038');
+  console.error('  node scripts/seed-fivestar-order-flow.js --phone=919886426278');
   console.error('  node scripts/seed-fivestar-order-flow.js --email=<ACCOUNT_EMAIL>\n');
 }
 
