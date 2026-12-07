@@ -392,6 +392,64 @@ class FiveStarMenuService {
     };
   }
 
+  getIstGreetingBanner() {
+    const istHour = new Date(Date.now() + 330 * 60 * 1000).getUTCHours();
+    if (istHour < 12) return '☀️ *Good Morning! Fresh Batch Firing Up*';
+    if (istHour < 16) return '🔥 *Lunch Hour? Crispy Combos Ready Fast*';
+    if (istHour < 20) return '🌆 *Evening Crunch Time!*';
+    return '🌙 *Late-Night Crispy Cravings?*';
+  }
+
+  async buildCravingDealsPayload(snapshot, { prefixed = true } = {}) {
+    const items = snapshot?.items || [];
+    const under99 = items.filter((it) => it.price > 0 && it.price <= 99 && it.category_id !== 'ge5rhg').slice(0, 3);
+    const combos199 = items.filter((it) => it.price > 99 && it.price <= 220).slice(0, 3);
+    const signatures = this.getRecommendedItems(snapshot, 4);
+
+    const curated = [];
+    const seen = new Set();
+    for (const group of [signatures, combos199, under99]) {
+      for (const it of group) {
+        if (!seen.has(it.id) && curated.length < 9) {
+          seen.add(it.id);
+          curated.push(it);
+        }
+      }
+    }
+
+    let heroImage = '';
+    let heroCaption = '';
+    for (const item of curated) {
+      const img = await this.resolveItemImageUrl(item);
+      if (img) {
+        heroImage = img;
+        heroCaption = `🔥 *Today's Star:* ${item.name} (₹${item.price})`;
+        break;
+      }
+    }
+
+    const rows = curated.map((item) => {
+      const badge = item.price <= 99 ? 'Under ₹99' : item.price <= 220 ? 'Value Pick' : "Chef's Pick";
+      return {
+        id: prefixed ? `fs:item:${item.id}` : item.id,
+        title: formatPriceRowTitle(item.name, item.price, 24),
+        description: truncateText(`${badge} • ₹${item.price} • ${item.category_name}`, 72)
+      };
+    });
+
+    rows.push({
+      id: prefixed ? 'fs:menu:0' : 'back_to_categories',
+      title: '📂 All 11 Categories',
+      description: truncateText(`Browse all ${snapshot?.items?.length || 74} dishes`, 72)
+    });
+
+    return {
+      hero_image: heroImage,
+      hero_caption: heroCaption,
+      dynamic_list_items: rows.slice(0, 10)
+    };
+  }
+
   async buildCategoryItemsPage(snapshot, categoryId, page = 0, { prefixed = false } = {}) {
     const cleanCatId = String(categoryId || '').replace(/^fs:cat:/, '').replace(/:\d+$/, '').replace(/^cat_/, '');
     const category = (snapshot?.categories || []).find((c) => c.id === cleanCatId);

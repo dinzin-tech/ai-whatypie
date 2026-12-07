@@ -4,6 +4,7 @@ import {
   initFiveStarCheckoutPayment,
   completeFiveStarCheckoutPayment,
   renderFiveStarOrderMenuPage,
+  renderFiveStarOrderMenuByCode,
   createFiveStarOrderSession
 } from '../controllers/fivestar-checkout.controller.js';
 
@@ -13,6 +14,7 @@ router.get('/checkout/:token', renderFiveStarCheckoutPage);
 router.post('/checkout/:token/init-payment', initFiveStarCheckoutPayment);
 router.post('/checkout/:token/complete', completeFiveStarCheckoutPayment);
 
+router.get('/m/:code', renderFiveStarOrderMenuByCode);
 router.get('/order', renderFiveStarOrderMenuPage);
 router.post('/order/create-session', createFiveStarOrderSession);
 

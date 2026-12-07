@@ -26,7 +26,11 @@ class FiveStarBotService {
   async getSession(userId, phoneMongoId, customerPhone) {
     const key = this.getSessionKey(userId, phoneMongoId, customerPhone);
     if (SESSION_CACHE.has(key)) {
-      return SESSION_CACHE.get(key);
+      const existing = SESSION_CACHE.get(key);
+      if (!existing.short_code) {
+        existing.short_code = crypto.randomBytes(4).toString('hex');
+      }
+      return existing;
     }
 
     let doc = await FiveStarBotSession.findOne({ session_key: key }).lean();
@@ -46,14 +50,20 @@ class FiveStarBotService {
         cart_items: [],
         order_type: 'takeaway',
         customer_name: '',
+        short_code: crypto.randomBytes(4).toString('hex'),
         last_checkout_token: ''
       };
+    } else if (!doc.short_code) {
+      doc.short_code = crypto.randomBytes(4).toString('hex');
     }
     SESSION_CACHE.set(key, doc);
     return doc;
   }
 
   async saveSession(session) {
+    if (!session.short_code) {
+      session.short_code = crypto.randomBytes(4).toString('hex');
+    }
     SESSION_CACHE.set(session.session_key, session);
     const { _id, __v, created_at, updated_at, ...persistFields } = session;
     await FiveStarBotSession.findOneAndUpdate(
@@ -102,6 +112,37 @@ class FiveStarBotService {
     return unifiedWhatsAppService.sendMessage(ctx.userId, messageParams);
   }
 
+  async sendButtonCard(ctx, { imageUrl = '', messageText, buttonParams, footerText = '' }) {
+    const hasImg = Boolean(imageUrl && !String(imageUrl).includes('{{'));
+    const basePayload = {
+      messageType: 'interactive',
+      interactiveType: 'button',
+      messageText,
+      buttonParams,
+      ...(footerText ? { footerText } : {})
+    };
+
+    if (!hasImg) {
+      return this.sendMessage(ctx, basePayload);
+    }
+
+    try {
+      return await this.sendMessage(ctx, {
+        ...basePayload,
+        mediaUrl: imageUrl,
+        file: {
+          originalname: 'card.jpg',
+          mimetype: imageUrl.endsWith('.png') ? 'image/png' : 'image/jpeg',
+          buffer: null,
+          url: imageUrl
+        }
+      });
+    } catch (err) {
+      console.warn(`[FiveStarBot] Card image header skipped (${imageUrl}):`, err.message);
+      return this.sendMessage(ctx, basePayload);
+    }
+  }
+
   async sendOptionalPhoto(ctx, imageUrl, caption) {
     if (!imageUrl || String(imageUrl).includes('{{')) return;
     try {
@@ -122,31 +163,57 @@ class FiveStarBotService {
   }
 
   async sendWelcome(ctx, session, snapshot) {
-    const baseUrl = fivestarMenuService.getPublicBaseUrl();
-    const orderQuery = new URLSearchParams({
-      u: String(ctx.userId || ''),
-      p: String(ctx.whatsappPhoneNumberId || ''),
-      c: String(ctx.customerPhone || '')
-    });
-    const visualUrl = baseUrl ? `${baseUrl}/api/fivestar/order?${orderQuery.toString()}` : '';
-
-    const text =
-      `🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\n` +
-      `Explore all *${snapshot.categories.length}* categories (*${snapshot.items.length}* dishes available), see Chef's Specials, or track an existing paid order:` +
-      (visualUrl ? `\n\n🛍️ *Quick Visual Menu & Photos:*\n${visualUrl}` : '');
-
     session.step = 'idle';
     await this.saveSession(session);
 
+    const deals = await fivestarMenuService.buildCravingDealsPayload(snapshot, { prefixed: true });
+    const baseUrl = fivestarMenuService.getPublicBaseUrl();
+    const shortVisualUrl = baseUrl && session.short_code
+      ? `${baseUrl}/api/fivestar/m/${session.short_code}`
+      : '';
+
+    const banner = fivestarMenuService.getIstGreetingBanner();
+    const text =
+      `${banner}\n` +
+      `🍗 *Five Star Chicken — Nelamangala*\n` +
+      `🟢 Kitchen Live • Ready in ~12–15 mins\n` +
+      (deals.hero_caption ? `\n${deals.hero_caption}` : '') +
+      (shortVisualUrl ? `\n\n📱 *Visual Photo Menu:*\n${shortVisualUrl}` : '');
+
+    const totalItems = snapshot.items?.length || 74;
+    await this.sendButtonCard(ctx, {
+      imageUrl: deals.hero_image || '',
+      messageText: text,
+      footerText: '100% Halal Crispy Chicken • Pay Online to Confirm',
+      buttonParams: [
+        { id: 'fs:deals', title: '🔥 Deals & Picks' },
+        { id: 'fs:menu:0', title: `📋 Full Menu (${totalItems})`.slice(0, 20) },
+        { id: 'fs:track', title: '📦 Track Order' }
+      ]
+    });
+  }
+
+  async sendDealsList(ctx, session, snapshot) {
+    const deals = await fivestarMenuService.buildCravingDealsPayload(snapshot, { prefixed: true });
+    session.selected_category_id = 'deals';
+    await this.saveSession(session);
+
+    const bodyText =
+      '🔥 *Curated Cravings — Chef Picks, Under ₹99 & Combos*\n\n' +
+      'Tap *Pick Dish* below for an instant 1-tap order card with photo:';
+
     await this.sendMessage(ctx, {
       messageType: 'interactive',
-      interactiveType: 'button',
-      messageText: text,
-      buttonParams: [
-        { id: 'fs:menu:0', title: 'Browse Full Menu' },
-        { id: 'fs:recs', title: "Chef's Specials" },
-        { id: 'fs:track', title: 'Track My Order' }
-      ]
+      interactiveType: 'list',
+      messageText: bodyText,
+      listParams: {
+        header: '🔥 Deals & Cravings',
+        body: bodyText,
+        footer: 'Ready in ~12–15 mins • Nelamangala',
+        buttonTitle: 'Pick Dish',
+        sectionTitle: 'Top Picks & Value Deals',
+        items: deals.dynamic_list_items
+      }
     });
   }
 
@@ -158,7 +225,7 @@ class FiveStarBotService {
 
     const bodyText =
       (prefixNote ? `${prefixNote}\n\n` : '') +
-      `Browse all ${snapshot.categories.length} categories (${snapshot.items.length} dishes in stock). Tap "Browse Menu" below:`;
+      `Browse all ${snapshot.categories.length} categories (${snapshot.items.length} dishes in stock). Tap *Browse Menu* below:`;
 
     await this.sendMessage(ctx, {
       messageType: 'interactive',
@@ -184,7 +251,7 @@ class FiveStarBotService {
       await this.sendOptionalPhoto(ctx, recs.recs_preview_image, recs.recs_preview_caption);
     }
 
-    const bodyText = '⭐ Tap "Choose Special" below to view & order our top recommendations:';
+    const bodyText = '⭐ Tap *Choose Special* below to view & order our top recommendations:';
     await this.sendMessage(ctx, {
       messageType: 'interactive',
       interactiveType: 'list',
@@ -252,20 +319,14 @@ class FiveStarBotService {
     session.step = 'awaiting_qty';
     await this.saveSession(session);
 
-    if (resolved.item_image_url) {
-      await this.sendOptionalPhoto(
-        ctx,
-        resolved.item_image_url,
-        `🍗 *${resolved.selected_item}* — ₹${resolved.item_price}\n${resolved.item_description}`
-      );
-    }
-
-    await this.sendMessage(ctx, {
-      messageType: 'interactive',
-      interactiveType: 'button',
+    // Rich 1-card dish preview: photo header + item details + quick Qty buttons together
+    await this.sendButtonCard(ctx, {
+      imageUrl: resolved.item_image_url || '',
       messageText:
-        `Selected: *${resolved.selected_item}* (₹${resolved.item_price})\n\n` +
-        `How many would you like? (Tap 1, 2, 3 or type any quantity)`,
+        `🍗 *${resolved.selected_item}* — ₹${resolved.item_price}\n` +
+        `_${resolved.item_description}_\n\n` +
+        `Select quantity below (or type any number):`,
+      footerText: `${resolved.item_category_name} • Ready in ~12 mins`,
       buttonParams: [
         { id: `fs:qty:${resolved.selected_item_id}:1`, title: '1' },
         { id: `fs:qty:${resolved.selected_item_id}:2`, title: '2' },
@@ -310,18 +371,16 @@ class FiveStarBotService {
     session.step = 'awaiting_addon';
     await this.saveSession(session);
 
-    if (addonPayload.addon_image_url) {
-      await this.sendOptionalPhoto(ctx, addonPayload.addon_image_url, addonPayload.addon_prompt_text);
-    }
-
     const addTitle = `Add (+₹${addonPayload.addon_price})`.slice(0, 20);
-    await this.sendMessage(ctx, {
-      messageType: 'interactive',
-      interactiveType: 'button',
-      messageText: `Would you like to add *${addonPayload.addon_name}* (+₹${addonPayload.addon_price})?`,
+    await this.sendButtonCard(ctx, {
+      imageUrl: addonPayload.addon_image_url || '',
+      messageText:
+        `🍟 *Complete Your Meal!*\n` +
+        `Pair *${targetItem.name}* with *${addonPayload.addon_name}* for just *₹${addonPayload.addon_price}*?`,
+      footerText: 'Tap Add or Skip below',
       buttonParams: [
         { id: `fs:addon:${targetItem.id}:${parsedQty}:${addonPayload.addon_id}`, title: addTitle },
-        { id: `fs:addon:${targetItem.id}:${parsedQty}:skip`, title: 'Skip Add-On' }
+        { id: `fs:addon:${targetItem.id}:${parsedQty}:skip`, title: 'No Thanks' }
       ]
     });
   }
@@ -363,15 +422,16 @@ class FiveStarBotService {
     await this.sendMessage(ctx, {
       messageType: 'interactive',
       interactiveType: 'button',
+      footerText: 'No booking placed until online payment succeeds',
       messageText:
         `🛒 *Your Cart — Five Star Chicken*\n\n` +
         `${cartState.cart_summary}\n\n` +
-        `*Total:* ₹${cartState.order_total} (${cartState.cart_item_count} items)\n\n` +
-        `Would you like to add more items or proceed to checkout?`,
+        `*Total:* ₹${cartState.order_total} (${cartState.cart_item_count} items) • ~12–15 mins\n\n` +
+        `Ready to checkout or want to add more?`,
       buttonParams: [
-        { id: 'fs:cart:checkout', title: 'Proceed to Checkout' },
-        { id: 'fs:menu:0', title: 'Add More Items' },
-        { id: 'fs:cart:clear', title: 'Clear Cart' }
+        { id: 'fs:cart:checkout', title: '💳 Checkout & Pay' },
+        { id: 'fs:menu:0', title: '➕ Add More' },
+        { id: 'fs:cart:clear', title: '🗑️ Clear Cart' }
       ]
     });
   }
@@ -389,33 +449,8 @@ class FiveStarBotService {
       interactiveType: 'button',
       messageText: 'How would you like to receive your order?',
       buttonParams: [
-        { id: 'fs:type:takeaway', title: 'Takeaway' },
-        { id: 'fs:type:dine-in', title: 'Dine-In' }
-      ]
-    });
-  }
-
-  async sendOrderReview(ctx, session) {
-    const cartState = fivestarMenuService.formatCartSummary(session.cart_items || []);
-    session.step = 'awaiting_confirm';
-    await this.saveSession(session);
-
-    await this.sendMessage(ctx, {
-      messageType: 'interactive',
-      interactiveType: 'button',
-      messageText:
-        `🧾 *Order Review — Five Star Chicken*\n\n` +
-        `*Cart Items (${cartState.cart_item_count}):*\n${cartState.cart_summary}\n\n` +
-        `• *Total Payable:* ₹${cartState.order_total}\n` +
-        `• *Order Type:* ${session.order_type}\n` +
-        `• *Name:* ${session.customer_name || 'Customer'}\n` +
-        `• *Phone:* ${ctx.customerPhone}\n\n` +
-        `⚠️ *Online payment is required to confirm your booking.*\n` +
-        `Tap *Proceed to Pay* to complete payment:`,
-      buttonParams: [
-        { id: 'fs:pay:confirm', title: 'Proceed to Pay' },
-        { id: 'fs:menu:0', title: 'Add More Items' },
-        { id: 'fs:pay:cancel', title: 'Cancel' }
+        { id: 'fs:type:takeaway', title: '🛍️ Takeaway' },
+        { id: 'fs:type:dine-in', title: '🍽️ Dine-In' }
       ]
     });
   }
@@ -456,17 +491,29 @@ class FiveStarBotService {
       `💳 *Complete Online Payment — ₹${cartState.order_total}*\n\n` +
       `*Cart Items (${cartState.cart_item_count}):*\n${cartState.cart_summary}\n\n` +
       `• *Order Type:* ${orderType}\n` +
-      `• *Customer:* ${session.customer_name || 'Customer'} (${ctx.customerPhone})\n` +
+      `• *Name:* ${session.customer_name || 'Customer'} (${ctx.customerPhone})\n` +
       `• *Total Payable:* ₹${cartState.order_total}\n\n` +
-      `⚠️ *Booking is pending payment* and will only be sent to the kitchen once payment succeeds.\n` +
-      `Tap *Pay ₹${cartState.order_total} Now* below to review your cart & pay:`;
+      `⚠️ *Pending payment:* Kitchen receives your order only after payment succeeds.`;
 
     const buttonText = `Pay ₹${cartState.order_total} Now`.slice(0, 20);
+    const heroImg = cartState.cart_items.find((it) => it.image_url)?.image_url || '';
     try {
       await this.sendMessage(ctx, {
         messageType: 'interactive',
         interactiveType: 'cta_url',
         messageText: paymentText,
+        footerText: 'Secure Razorpay Checkout',
+        ...(heroImg
+          ? {
+              mediaUrl: heroImg,
+              file: {
+                originalname: 'order.jpg',
+                mimetype: heroImg.endsWith('.png') ? 'image/png' : 'image/jpeg',
+                buffer: null,
+                url: heroImg
+              }
+            }
+          : {}),
         buttonParams: {
           display_text: buttonText,
           url: checkoutUrl
@@ -563,9 +610,13 @@ class FiveStarBotService {
         return { success: true, output: inputData };
       }
 
-      // 1. Explicit prefixed interactive commands (always work regardless of message age/step!)
       if (interactiveId === 'fs:track') {
         await this.sendOrderTracking(ctx);
+        return { success: true, output: inputData };
+      }
+
+      if (interactiveId === 'fs:deals') {
+        await this.sendDealsList(ctx, session, snapshot);
         return { success: true, output: inputData };
       }
 
@@ -585,15 +636,7 @@ class FiveStarBotService {
         return { success: true, output: inputData };
       }
 
-      if (interactiveId.startsWith('fs:cat:')) {
-        const parts = interactiveId.split(':');
-        const catId = parts[2];
-        const page = parseInt(parts[3], 10) || 0;
-        await this.sendCategoryItems(ctx, session, snapshot, catId, page);
-        return { success: true, output: inputData };
-      }
-
-      if (interactiveId.startsWith('fs:ipage:')) {
+      if (interactiveId.startsWith('fs:cat:') || interactiveId.startsWith('fs:ipage:')) {
         const parts = interactiveId.split(':');
         const catId = parts[2];
         const page = parseInt(parts[3], 10) || 0;
@@ -609,9 +652,7 @@ class FiveStarBotService {
 
       if (interactiveId.startsWith('fs:qty:')) {
         const parts = interactiveId.split(':');
-        const itemId = parts[2];
-        const qtyNum = parts[3];
-        await this.handleQtySelected(ctx, session, snapshot, itemId, qtyNum);
+        await this.handleQtySelected(ctx, session, snapshot, parts[2], parts[3]);
         return { success: true, output: inputData };
       }
 
@@ -675,11 +716,15 @@ class FiveStarBotService {
           return { success: true, output: inputData };
         }
         session.order_type = interactiveId === 'fs:type:dine-in' ? 'dine-in' : 'takeaway';
+        if (session.customer_name && session.customer_name.trim()) {
+          const checkoutMeta = await this.sendPaymentCheckoutCta(ctx, session, snapshot);
+          return { success: true, output: { ...inputData, ...(checkoutMeta || {}) } };
+        }
         session.step = 'awaiting_name';
         await this.saveSession(session);
         await this.sendMessage(ctx, {
           messageType: 'text',
-          messageText: `Please enter your *full name* for this ${session.order_type} order:`
+          messageText: `Got it (*${session.order_type}*). Please enter your *full name* to get your payment link:`
         });
         return { success: true, output: inputData };
       }
@@ -697,12 +742,11 @@ class FiveStarBotService {
         await this.saveSession(session);
         await this.sendMessage(ctx, {
           messageType: 'text',
-          messageText: '❌ Your order was cancelled and not booked. Reply *hi* or *menu* anytime to order again!'
+          messageText: '❌ Order cancelled (nothing was booked). Reply *hi* or *menu* anytime!'
         });
         return { success: true, output: inputData };
       }
 
-      // 2. Global menu / greeting resets (do not hijack customer_name unless explicit "menu"/"restart")
       const alwaysMenu = new Set(['menu', 'restart', 'start', 'reset']);
       const greetingWords = new Set(['hi', 'hello', 'hlo', 'hii', 'hey', 'order']);
       if (alwaysMenu.has(lowerText) || (session.step !== 'awaiting_name' && greetingWords.has(lowerText))) {
@@ -713,7 +757,6 @@ class FiveStarBotService {
         return { success: true, output: inputData };
       }
 
-      // 3. Conversational text inputs based on active session step
       if (session.step === 'awaiting_name') {
         const cleanName = sanitizeName(rawText);
         if (!cleanName) {
@@ -724,8 +767,8 @@ class FiveStarBotService {
           return { success: true, output: inputData };
         }
         session.customer_name = cleanName;
-        await this.sendOrderReview(ctx, session);
-        return { success: true, output: inputData };
+        const checkoutMeta = await this.sendPaymentCheckoutCta(ctx, session, snapshot);
+        return { success: true, output: { ...inputData, ...(checkoutMeta || {}) } };
       }
 
       if (session.step === 'awaiting_qty') {
@@ -733,7 +776,7 @@ class FiveStarBotService {
         if (!digits) {
           await this.sendMessage(ctx, {
             messageType: 'text',
-            messageText: 'Please tap *1*, *2*, or *3* (or type a number), or reply *menu* to browse categories.'
+            messageText: 'Please tap *1*, *2*, or *3* (or type a number), or reply *menu*.'
           });
           return { success: true, output: inputData };
         }
@@ -779,22 +822,13 @@ class FiveStarBotService {
         }
       }
 
-      if (session.step === 'awaiting_confirm') {
-        if (/^(pay|proceed|confirm|yes|ok)/i.test(lowerText)) {
-          return this.handleTurn({ ...inputData, interactive_id: 'fs:pay:confirm' });
-        }
-        await this.sendOrderReview(ctx, session);
-        return { success: true, output: inputData };
-      }
-
-      // Safe fallback for any unrecognized tap/text
       await this.sendWelcome(ctx, session, snapshot);
       return { success: true, output: inputData };
     } catch (err) {
       console.error('[FiveStarBot] Turn error:', err);
       await this.sendMessage(ctx, {
         messageType: 'text',
-        messageText: '⚠️ Sorry, something went wrong on that step. Reply *menu* to continue ordering!'
+        messageText: '⚠️ Sorry, something went wrong. Reply *menu* to continue ordering!'
       }).catch(() => {});
       return { success: true, output: inputData, error: err.message };
     }

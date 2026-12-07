@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import {
+  FiveStarBotSession,
   FiveStarCheckoutSession,
   PaymentGatewayConfig,
   WhatsappPhoneNumber
@@ -488,6 +489,28 @@ export async function completeFiveStarCheckoutPayment(req, res) {
     return res.status(500).json({ ok: false, error: error.message || 'Failed to complete order.' });
   } finally {
     inFlightTokens.delete(token);
+  }
+}
+
+export async function renderFiveStarOrderMenuByCode(req, res) {
+  try {
+    const code = String(req.params.code || '').trim();
+    if (!code) {
+      return renderFiveStarOrderMenuPage(req, res);
+    }
+    const botSession = await FiveStarBotSession.findOne({ short_code: code }).lean();
+    if (botSession) {
+      req.query = {
+        ...req.query,
+        u: String(botSession.user_id || ''),
+        p: String(botSession.whatsapp_phone_id || ''),
+        c: String(botSession.customer_phone || '')
+      };
+    }
+    return renderFiveStarOrderMenuPage(req, res);
+  } catch (error) {
+    console.error('[FiveStarOrder] short link error:', error);
+    return res.status(500).send('Unable to load menu right now.');
   }
 }
 

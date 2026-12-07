@@ -46,6 +46,7 @@ const fivestarBotSessionSchema = new mongoose.Schema(
     cart_items: { type: [fivestarSessionCartItemSchema], default: [] },
     order_type: { type: String, enum: ['takeaway', 'dine-in'], default: 'takeaway' },
     customer_name: { type: String, default: '' },
+    short_code: { type: String, unique: true, sparse: true },
     last_checkout_token: { type: String, default: '' }
   },
   {

@@ -49,6 +49,7 @@ const {
 const { default: fivestarBotService } = await import('../services/fivestar-bot.service.js');
 const {
   renderFiveStarOrderMenuPage,
+  renderFiveStarOrderMenuByCode,
   createFiveStarOrderSession
 } = await import('../controllers/fivestar-checkout.controller.js');
 
@@ -898,6 +899,12 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   fivestarBotService.clearCaches();
 
   restores.push(stubMethod(FiveStarBotSession, 'findOne', (query) => {
+    if (query?.short_code) {
+      for (const rec of botSessionDb.values()) {
+        if (rec.short_code === query.short_code) return makeQueryMock(rec);
+      }
+      return makeQueryMock(null);
+    }
     const rec = botSessionDb.get(query?.session_key) || null;
     return makeQueryMock(rec);
   }));
@@ -1013,9 +1020,18 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   await sendTurn('919876543210', 'Hi');
   const welcomeMsg = sentMessages[sentMessages.length - 1];
   assert.strictEqual(welcomeMsg.interactiveType, 'button');
-  assert.ok(welcomeMsg.messageText.includes('https://api.whatypie.example/api/fivestar/order?'));
+  assert.ok(welcomeMsg.mediaUrl && welcomeMsg.mediaUrl.includes('.jpg'), 'Welcome card should carry hero image header');
+  assert.ok(welcomeMsg.messageText.includes('https://api.whatypie.example/api/fivestar/m/'), 'Welcome uses clean short visual link');
+  assert.strictEqual(welcomeMsg.messageText.includes('u='), false, 'Welcome must not expose raw query IDs');
+  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:deals'));
   assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:menu:0'));
-  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:recs'));
+  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:track'));
+
+  // Test unique Deals & Picks list
+  await sendTurn('919876543210', 'Deals & Picks', 'fs:deals');
+  const dealsList = sentMessages[sentMessages.length - 1].listParams;
+  assert.ok(dealsList.items.some(r => r.id === 'fs:item:grill_1'));
+  assert.ok(dealsList.items.some(r => r.id === 'fs:menu:0'));
 
   await sendTurn('919876543210', 'Browse Full Menu', 'fs:menu:0');
   const catPage1 = sentMessages[sentMessages.length - 1].listParams;
@@ -1031,15 +1047,33 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   const snackPage2 = sentMessages[sentMessages.length - 1].listParams;
   assert.ok(snackPage2.items.some(r => r.id === 'fs:item:snack_11'));
 
+  // Single-card dish selection (photo header + qty buttons in 1 message!)
   const msgCountBeforeItem = sentMessages.length;
   await sendTurn('919876543210', 'Snack Item #11 ₹109', 'fs:item:snack_11');
-  assert.ok(sentMessages.slice(msgCountBeforeItem).some(m => m.messageType === 'image' && m.mediaUrl.endsWith('.jpg')));
+  const itemCards = sentMessages.slice(msgCountBeforeItem);
+  assert.strictEqual(itemCards.length, 1, 'Item selection should send 1 combined photo+qty card');
+  assert.ok(itemCards[0].mediaUrl && itemCards[0].mediaUrl.endsWith('.jpg'));
+  assert.strictEqual(itemCards[0].interactiveType, 'button');
 
+  // Verify BusinessAPIProvider attaches image header to button cards
+  const testProvider = new BusinessAPIProvider();
+  const cardObj = testProvider.buildInteractiveObject({
+    interactiveType: 'button',
+    messageText: 'Pick qty',
+    mediaId: 'wa_media_123',
+    footerText: 'Ready in 12 mins',
+    buttonParams: [{ id: 'fs:qty:snack_11:1', title: '1' }]
+  });
+  assert.deepStrictEqual(cardObj.header, { type: 'image', image: { id: 'wa_media_123' } });
+  assert.deepStrictEqual(cardObj.footer, { text: 'Ready in 12 mins' });
+
+  // Single-card Add-On recommendation (photo header + add/skip buttons in 1 message!)
   const msgCountBeforeQty = sentMessages.length;
   await sendTurn('919876543210', '2', 'fs:qty:snack_11:2');
   const addonSlice = sentMessages.slice(msgCountBeforeQty);
-  assert.ok(addonSlice.some(m => m.messageType === 'image'), 'Add-on photo must be sent');
-  assert.ok(addonSlice.some(m => m.interactiveType === 'button' && m.buttonParams.some(b => b.id === 'fs:addon:snack_11:2:9ffwvb')));
+  assert.strictEqual(addonSlice.length, 1, 'Add-on should send 1 combined photo+button card');
+  assert.ok(addonSlice[0].mediaUrl && addonSlice[0].mediaUrl.includes('9ffwvb.jpg'));
+  assert.ok(addonSlice[0].buttonParams.some(b => b.id === 'fs:addon:snack_11:2:9ffwvb'));
 
   await sendTurn('919876543210', 'Add (+₹69)', 'fs:addon:snack_11:2:9ffwvb');
   const firstCartMsg = sentMessages[sentMessages.length - 1];
@@ -1048,25 +1082,16 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.ok(firstCartMsg.messageText.includes('₹287'));
 
   // Add second dish + typed qty '1' + skip add-on
-  await sendTurn('919876543210', 'Add More Items', 'fs:menu:0');
+  await sendTurn('919876543210', 'Add More', 'fs:menu:0');
   await sendTurn('919876543210', 'Grill Chicken', 'fs:cat:nlrv16:0');
   await sendTurn('919876543210', 'Peri Peri Grill ₹249', 'fs:item:grill_1');
   await sendTurn('919876543210', '1', null);
-  await sendTurn('919876543210', 'Skip Add-On', 'fs:addon:grill_1:1:skip');
+  await sendTurn('919876543210', 'No Thanks', 'fs:addon:grill_1:1:skip');
 
-  // Checkout -> Dine-In -> Name -> Order Review -> Proceed to Pay
-  await sendTurn('919876543210', 'Proceed to Checkout', 'fs:cart:checkout');
+  // Streamlined Checkout -> Dine-In -> Name -> Complete Payment CTA directly!
+  await sendTurn('919876543210', 'Checkout & Pay', 'fs:cart:checkout');
   await sendTurn('919876543210', 'Dine-In', 'fs:type:dine-in');
   await sendTurn('919876543210', 'Charan Gowda', null);
-
-  const reviewMsg = sentMessages[sentMessages.length - 1];
-  assert.ok(reviewMsg.messageText.includes('Order Review — Five Star Chicken'));
-  assert.ok(reviewMsg.messageText.includes('Snack Item #11'));
-  assert.ok(reviewMsg.messageText.includes('Fries & Pepsi'));
-  assert.ok(reviewMsg.messageText.includes('Peri Peri Grill'));
-  assert.ok(reviewMsg.messageText.includes('₹536'));
-
-  await sendTurn('919876543210', 'Proceed to Pay', 'fs:pay:confirm');
 
   // Verify NO unpaid submit_order was called
   assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Unpaid submit_order must never be called');
@@ -1078,6 +1103,25 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.ok(checkoutMsg.messageText.includes('Peri Peri Grill'));
   assert.strictEqual(checkoutMsg.buttonParams.display_text, 'Pay ₹536 Now');
   assert.ok(checkoutMsg.buttonParams.url.startsWith('https://api.whatypie.example/api/fivestar/checkout/'));
+
+  // Verify short branded /api/fivestar/m/<code> route resolves customer & renders full menu
+  const shortCode = welcomeMsg.messageText.match(/\/api\/fivestar\/m\/([a-f0-9]+)/)?.[1];
+  assert.ok(shortCode, 'Short visual menu code should exist');
+  const shortRouteRes = makeMockResHelper();
+  function makeMockResHelper() {
+    const out = { statusCode: 200, headers: {}, body: null };
+    return {
+      out,
+      status(code) { out.statusCode = code; return this; },
+      type(val) { out.headers.contentType = val; return this; },
+      send(val) { out.body = val; return this; },
+      json(val) { out.body = val; return this; }
+    };
+  }
+  await renderFiveStarOrderMenuByCode({ params: { code: shortCode }, query: {} }, shortRouteRes);
+  assert.strictEqual(shortRouteRes.out.statusCode, 200);
+  assert.ok(shortRouteRes.out.body.includes('Peri Peri Grill'));
+  assert.ok(shortRouteRes.out.body.includes('919876543210'));
 
   // 3b-ii. Verify hosted checkout page + visual menu order route & payment gate
   const checkoutToken = checkoutMsg.buttonParams.url.split('/').pop();
@@ -1150,9 +1194,9 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.ok(recsSlice.some(m => m.messageType === 'image' && m.mediaUrl.includes('grill_1.jpg')));
   assert.ok(recsSlice.find(m => m.interactiveType === 'list').listParams.items.some(r => r.id === 'fs:item:grill_1'));
 
-  // Simulate flaky photo upload — button/list flow STILL delivers without breaking!
+  // Simulate flaky media header upload — card button fallback STILL sends without breaking!
   const restoreFlakySend = stubMethod(unifiedWhatsAppService, 'sendMessage', async (userId, params) => {
-    if (params.messageType === 'image') {
+    if (params.file) {
       throw new Error('Simulated Meta temporary media upload error');
     }
     sentMessages.push(params);

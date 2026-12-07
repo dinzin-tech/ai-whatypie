@@ -84,6 +84,8 @@ export default class BusinessAPIProvider extends BaseProvider {
       footerText,
       buttonParams,
       listParams,
+      mediaId,
+      finalMediaUrl,
       catalogId,
       productRetailerId,
       thumbnailProductRetailerId,
@@ -103,7 +105,7 @@ export default class BusinessAPIProvider extends BaseProvider {
     );
 
     if (interactiveType === 'button') {
-      return {
+      const interactive = {
         type: 'button',
         body: {
           text: messageText
@@ -118,6 +120,17 @@ export default class BusinessAPIProvider extends BaseProvider {
           })) || []
         }
       };
+      if (mediaId) {
+        interactive.header = { type: 'image', image: { id: mediaId } };
+      } else if (finalMediaUrl && /^https?:\/\//i.test(finalMediaUrl)) {
+        interactive.header = { type: 'image', image: { link: finalMediaUrl } };
+      } else if (headerText) {
+        interactive.header = { type: 'text', text: headerText };
+      }
+      if (footerText) {
+        interactive.footer = { text: footerText };
+      }
+      return interactive;
     }
 
     if (interactiveType === 'list') {
@@ -181,7 +194,7 @@ export default class BusinessAPIProvider extends BaseProvider {
     }
 
     if (interactiveType === 'cta_url') {
-      return {
+      const interactive = {
         type: 'cta_url',
         body: {
           text: messageText
@@ -194,6 +207,17 @@ export default class BusinessAPIProvider extends BaseProvider {
           }
         }
       };
+      if (mediaId) {
+        interactive.header = { type: 'image', image: { id: mediaId } };
+      } else if (finalMediaUrl && /^https?:\/\//i.test(finalMediaUrl)) {
+        interactive.header = { type: 'image', image: { link: finalMediaUrl } };
+      } else if (headerText) {
+        interactive.header = { type: 'text', text: headerText };
+      }
+      if (footerText) {
+        interactive.footer = { text: footerText };
+      }
+      return interactive;
     }
 
     if (interactiveType === 'catalog_message') {
@@ -616,7 +640,7 @@ export default class BusinessAPIProvider extends BaseProvider {
     let fileMediaUrl = null;
     let localFilePath = null;
     let isVoiceNote = false;
-    if (file && messageType !== 'interactive') {
+    if (file && (messageType !== 'interactive' || interactiveType === 'button' || interactiveType === 'cta_url')) {
       if (file.buffer) {
         console.log('[BusinessAPI] Uploading media file with buffer:', {
           mimetype: file.mimetype,
@@ -706,6 +730,8 @@ export default class BusinessAPIProvider extends BaseProvider {
     if (effectiveMessageType === 'interactive') {
       const interactiveObj = this.buildInteractiveObject({
         ...params,
+        mediaId,
+        finalMediaUrl,
         interactiveType: resolvedInteractiveType
       });
       if (interactiveObj) {
@@ -776,6 +802,9 @@ export default class BusinessAPIProvider extends BaseProvider {
         });
         if (whatsappPayload[effectiveMessageType]?.id) {
           whatsappPayload[effectiveMessageType].id = freshMediaId;
+        }
+        if (whatsappPayload.interactive?.header?.image?.id) {
+          whatsappPayload.interactive.header.image.id = freshMediaId;
         }
         apiResponse = await this.sendWhatsAppAPIMessage({
           phone_number_id,
