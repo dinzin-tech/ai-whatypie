@@ -2391,11 +2391,12 @@ class AutomationEngine {
 
       const rawBase = String(process.env.APP_URL || process.env.BACKEND_URL || '').trim().replace(/\/+$/, '');
       const baseRoot = rawBase.endsWith('/api') ? rawBase.slice(0, -4) : rawBase;
+      const isPublicUrl = /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(baseRoot);
       let checkoutUrl;
-      if (/^https?:\/\//i.test(baseRoot)) {
+      if (isPublicUrl) {
         checkoutUrl = `${baseRoot}/api/fivestar/checkout/${token}`;
       } else {
-        console.warn('[FiveStarCheckout] APP_URL is not set; falling back to website URL without pre-filled cart');
+        console.warn('[FiveStarCheckout] Public https APP_URL is not configured; falling back to website URL without pre-filled cart');
         checkoutUrl = `https://fivestarnelamangala.in/order?type=${encodeURIComponent(orderType)}`;
       }
 

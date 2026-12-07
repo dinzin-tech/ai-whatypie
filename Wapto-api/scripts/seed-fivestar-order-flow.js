@@ -834,6 +834,13 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       parameters: {
         conditions: [
           {
+            id: 'c_cart_checkout',
+            field: 'cart_action_id',
+            operator: 'equals',
+            value: 'cart_checkout',
+            sourceHandle: 'h_cart_checkout'
+          },
+          {
             id: 'c_cart_add_more',
             field: 'cart_action_id',
             operator: 'equals',
@@ -1149,6 +1156,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_cart_add_more', 'cond_cart_action', 'custom_load_categories', 'h_cart_add_more', 'tgt'),
     conn('e_cart_clear', 'cond_cart_action', 'custom_clear_cart', 'h_cart_clear', 'tgt'),
     conn('e_clear_reload_cats', 'custom_clear_cart', 'custom_load_categories'),
+    conn('e_cart_checkout_explicit', 'cond_cart_action', 'msg_ask_order_type', 'h_cart_checkout', 'tgt'),
     conn('e_cart_checkout', 'cond_cart_action', 'msg_ask_order_type', 'no_match', 'tgt'),
     conn('e_order_type_wait', 'msg_ask_order_type', 'wait_order_type'),
     conn('e_wait_cond_order_type', 'wait_order_type', 'cond_order_type'),
