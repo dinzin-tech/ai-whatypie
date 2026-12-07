@@ -50,6 +50,7 @@ const { default: fivestarBotService } = await import('../services/fivestar-bot.s
 const {
   renderFiveStarOrderMenuPage,
   renderFiveStarOrderMenuByCode,
+  trackFiveStarOrder,
   createFiveStarOrderSession
 } = await import('../controllers/fivestar-checkout.controller.js');
 
@@ -980,6 +981,20 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
         text: async () => '{}'
       };
     }
+    if (url.includes('action=order_status')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          order_number: 'ORD-555',
+          status: 'Preparing',
+          total: 536,
+          bill_url: '/order?order_id=ORD-555'
+        }),
+        text: async () => '{}'
+      };
+    }
     throw new Error(`Unexpected fetch URL: ${url}`);
   }));
 
@@ -1019,13 +1034,20 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
 
   await sendTurn('919876543210', 'Hi');
   const welcomeMsg = sentMessages[sentMessages.length - 1];
-  assert.strictEqual(welcomeMsg.interactiveType, 'button');
+  assert.strictEqual(welcomeMsg.interactiveType, 'cta_url');
   assert.ok(welcomeMsg.mediaUrl && welcomeMsg.mediaUrl.includes('.jpg'), 'Welcome card should carry hero image header');
-  assert.ok(welcomeMsg.messageText.includes('https://api.whatypie.example/api/fivestar/m/'), 'Welcome uses clean short visual link');
+  assert.strictEqual(welcomeMsg.buttonParams.display_text, 'Order Online 🍗');
+  assert.ok(
+    welcomeMsg.buttonParams.url.startsWith('https://api.whatypie.example/api/fivestar/m/'),
+    'Welcome CTA button should carry short web ordering link'
+  );
   assert.strictEqual(welcomeMsg.messageText.includes('u='), false, 'Welcome must not expose raw query IDs');
-  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:deals'));
-  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:menu:0'));
-  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:track'));
+  assert.strictEqual(welcomeMsg.messageText.includes('http'), false, 'Welcome text stays clean while CTA button holds URL');
+
+  // Verify typing 'track' directly triggers live order tracking
+  await sendTurn('919876543210', 'track');
+  const trackMsg = sentMessages[sentMessages.length - 1];
+  assert.ok(trackMsg.messageText.includes('ORD-555') && trackMsg.messageText.includes('Preparing'));
 
   // Test unique Deals & Picks list
   await sendTurn('919876543210', 'Deals & Picks', 'fs:deals');
@@ -1104,9 +1126,9 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.strictEqual(checkoutMsg.buttonParams.display_text, 'Pay ₹536 Now');
   assert.ok(checkoutMsg.buttonParams.url.startsWith('https://api.whatypie.example/api/fivestar/checkout/'));
 
-  // Verify short branded /api/fivestar/m/<code> route resolves customer & renders full menu
-  const shortCode = welcomeMsg.messageText.match(/\/api\/fivestar\/m\/([a-f0-9]+)/)?.[1];
-  assert.ok(shortCode, 'Short visual menu code should exist');
+  // Verify short branded /api/fivestar/m/<code> route resolves customer & renders full web ordering menu
+  const shortCode = welcomeMsg.buttonParams.url.match(/\/api\/fivestar\/m\/([a-f0-9]+)/)?.[1];
+  assert.ok(shortCode, 'Short visual menu code should exist on CTA URL');
   const shortRouteRes = makeMockResHelper();
   function makeMockResHelper() {
     const out = { statusCode: 200, headers: {}, body: null };
@@ -1142,6 +1164,16 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.strictEqual(visualMenuRes.out.statusCode, 200);
   assert.ok(visualMenuRes.out.body.includes('Peri Peri Grill'));
   assert.ok(visualMenuRes.out.body.includes('Snack Item #11'));
+  assert.ok(visualMenuRes.out.body.includes('Under ₹99'));
+  assert.ok(visualMenuRes.out.body.includes('Complete Your Meal'));
+  assert.ok(visualMenuRes.out.body.includes('new window.Razorpay'));
+  assert.ok(visualMenuRes.out.body.includes('openTrackModal'));
+
+  const trackApiRes = makeMockRes();
+  await trackFiveStarOrder({ query: { phone: '919876543210' } }, trackApiRes);
+  assert.strictEqual(trackApiRes.out.statusCode, 200);
+  assert.strictEqual(trackApiRes.out.body.ok, true);
+  assert.strictEqual(trackApiRes.out.body.order_number, 'ORD-555');
 
   const visualSessionRes = makeMockRes();
   await createFiveStarOrderSession({
@@ -1156,6 +1188,8 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   }, visualSessionRes);
   assert.strictEqual(visualSessionRes.out.statusCode, 200);
   assert.strictEqual(visualSessionRes.out.body.ok, true);
+  assert.strictEqual(visualSessionRes.out.body.key_id, 'rzp_live_test123');
+  assert.strictEqual(visualSessionRes.out.body.amount_paise, 49800);
   assert.strictEqual(checkoutDb.get(visualSessionRes.out.body.token).total, 498);
 
   const pageRes = makeMockRes();

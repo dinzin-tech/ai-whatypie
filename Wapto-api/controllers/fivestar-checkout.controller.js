@@ -262,6 +262,68 @@ export async function renderFiveStarCheckoutPage(req, res) {
   }
 }
 
+async function prepareRazorpayCheckoutParams(session, snapshot) {
+  if (snapshot?.store_open === false) {
+    return {
+      ok: false,
+      status: 409,
+      error: snapshot.message || 'Restaurant is currently closed and not accepting online orders.'
+    };
+  }
+  if (snapshot?.payment_config?.razorpay_enabled === false) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Online payment is currently paused. Please try again shortly.'
+    };
+  }
+
+  const { keyId, keySecret } = await getRazorpayConfigForSession(session, snapshot);
+  if (!keyId) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Razorpay payment gateway is not configured.'
+    };
+  }
+
+  const amountPaise = Math.round(Number(session.total) * 100);
+  if (amountPaise <= 0) {
+    return { ok: false, status: 400, error: 'Invalid cart total amount.' };
+  }
+
+  let razorpayOrderId = session.razorpay_order_id || '';
+  if (keySecret && !razorpayOrderId) {
+    const rz = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const rzOrder = await rz.orders.create({
+      amount: amountPaise,
+      currency: 'INR',
+      receipt: `fs_${String(session.token || '').slice(0, 16)}`
+    });
+    razorpayOrderId = rzOrder.id;
+    session.razorpay_order_id = razorpayOrderId;
+    if (typeof session.save === 'function') {
+      await session.save();
+    }
+  }
+
+  const itemsCount = Array.isArray(session.items) ? session.items.length : 0;
+  return {
+    ok: true,
+    status: 200,
+    payload: {
+      ok: true,
+      key_id: keyId,
+      razorpay_order_id: razorpayOrderId || undefined,
+      amount_paise: amountPaise,
+      total: session.total,
+      customer_name: session.customer_name,
+      customer_phone: session.customer_phone,
+      description: `Five Star Chicken (${itemsCount} item${itemsCount === 1 ? '' : 's'})`
+    }
+  };
+}
+
 export async function initFiveStarCheckoutPayment(req, res) {
   try {
     const token = String(req.params.token || '').trim();
@@ -279,55 +341,11 @@ export async function initFiveStarCheckoutPayment(req, res) {
     }
 
     const snapshot = await fivestarMenuService.getMenuSnapshot(true);
-    if (snapshot?.store_open === false) {
-      return res.status(409).json({
-        ok: false,
-        error: snapshot.message || 'Restaurant is currently closed and not accepting online orders.'
-      });
+    const prepared = await prepareRazorpayCheckoutParams(session, snapshot);
+    if (!prepared.ok) {
+      return res.status(prepared.status).json({ ok: false, error: prepared.error });
     }
-    if (snapshot?.payment_config?.razorpay_enabled === false) {
-      return res.status(409).json({
-        ok: false,
-        error: 'Online payment is currently paused. Please try again shortly.'
-      });
-    }
-
-    const { keyId, keySecret } = await getRazorpayConfigForSession(session, snapshot);
-    if (!keyId) {
-      return res.status(503).json({
-        ok: false,
-        error: 'Razorpay payment gateway is not configured.'
-      });
-    }
-
-    const amountPaise = Math.round(Number(session.total) * 100);
-    if (amountPaise <= 0) {
-      return res.status(400).json({ ok: false, error: 'Invalid cart total amount.' });
-    }
-
-    let razorpayOrderId = session.razorpay_order_id || '';
-    if (keySecret && !razorpayOrderId) {
-      const rz = new Razorpay({ key_id: keyId, key_secret: keySecret });
-      const rzOrder = await rz.orders.create({
-        amount: amountPaise,
-        currency: 'INR',
-        receipt: `fs_${token.slice(0, 16)}`
-      });
-      razorpayOrderId = rzOrder.id;
-      session.razorpay_order_id = razorpayOrderId;
-      await session.save();
-    }
-
-    return res.json({
-      ok: true,
-      key_id: keyId,
-      razorpay_order_id: razorpayOrderId || undefined,
-      amount_paise: amountPaise,
-      total: session.total,
-      customer_name: session.customer_name,
-      customer_phone: session.customer_phone,
-      description: `Five Star Chicken (${session.items.length} item${session.items.length === 1 ? '' : 's'})`
-    });
+    return res.json(prepared.payload);
   } catch (error) {
     console.error('[FiveStarCheckout] init-payment error:', error);
     return res.status(500).json({ ok: false, error: error.message || 'Failed to initialize payment.' });
@@ -539,6 +557,8 @@ export async function renderFiveStarOrderMenuPage(req, res) {
       })
     );
 
+    const rawAddon = fivestarMenuService.pickAddonSuggestion(snapshot, '');
+    const addonImg = rawAddon ? await fivestarMenuService.resolveItemImageUrl(rawAddon) : '';
     const bootstrapData = {
       store_open: snapshot.store_open !== false,
       status_text: snapshot.status_text || 'Open Now',
@@ -547,7 +567,15 @@ export async function renderFiveStarOrderMenuPage(req, res) {
       whatsapp_phone_id: phoneId,
       customer_phone: customerPhone,
       categories: snapshot.categories || [],
-      items: itemsPayload
+      items: itemsPayload,
+      addon_item: rawAddon
+        ? {
+            id: rawAddon.id,
+            name: rawAddon.name,
+            price: Number(rawAddon.price) || 0,
+            image: addonImg && addonImg.startsWith('/uploads/') ? addonImg : ''
+          }
+        : null
     };
 
     const html = `<!DOCTYPE html>
@@ -566,23 +594,28 @@ export async function renderFiveStarOrderMenuPage(req, res) {
     .card{display:flex;gap:12px;align-items:center;background:#171410;border:1px solid #2d261b;border-radius:14px;padding:12px;margin-bottom:10px;}
     .thumb{width:76px;height:76px;border-radius:10px;object-fit:cover;background:#241f18;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:26px;}
     .btn{background:#eab308;color:#111;border:none;border-radius:10px;padding:8px 14px;font-weight:800;cursor:pointer;}
+    .btn-ghost{background:#211c14;color:#eab308;border:1px solid #4a3d28;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;}
     .qtybar{display:flex;align-items:center;gap:8px;background:#241f18;border:1px solid #4a3d28;border-radius:10px;padding:4px 8px;}
     .qbtn{background:none;border:none;color:#eab308;font-size:18px;font-weight:800;cursor:pointer;padding:0 6px;}
     .bar{position:fixed;bottom:0;left:0;right:0;background:#171410;border-top:1px solid #3a3123;padding:12px 16px;display:flex;justify-content:center;z-index:20;}
     .bar-in{max-width:640px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;}
     .modal{position:fixed;inset:0;background:rgba(0,0,0,.78);display:none;align-items:flex-end;justify-content:center;z-index:50;}
     .sheet{background:#171410;border-top:1px solid #3a3123;border-radius:18px 18px 0 0;width:100%;max-width:640px;max-height:88vh;overflow-y:auto;padding:20px;box-sizing:border-box;}
+    .upsell{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#211b12;border:1px dashed #eab308;border-radius:12px;padding:10px 12px;margin-top:12px;}
     input,select{width:100%;box-sizing:border-box;background:#110e0b;border:1px solid #3a3123;color:#fff7e8;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:6px;}
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <div>
         <div style="font-size:20px;font-weight:800;color:#eab308;">🍗 Five Star Chicken</div>
-        <div style="font-size:12px;color:#b8ab96;">Nelamangala Flagship • Full Menu (${itemsPayload.length} Items)</div>
+        <div style="font-size:12px;color:#b8ab96;">Nelamangala • Ready in ~12–15 mins • ${itemsPayload.length} Items</div>
       </div>
-      <span style="font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px;background:${bootstrapData.store_open ? '#0f291e;color:#4ade80' : '#2d1515;color:#fecaca'};">${escapeHtml(bootstrapData.status_text)}</span>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button class="btn-ghost" onclick="openTrackModal()">📦 Track Order</button>
+        <span style="font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px;background:${bootstrapData.store_open ? '#0f291e;color:#4ade80' : '#2d1515;color:#fecaca'};">${escapeHtml(bootstrapData.status_text)}</span>
+      </div>
     </div>
     <input id="searchInput" placeholder="Search chicken, burgers, combos, coolers..." oninput="renderMenu()" style="margin-top:12px;" />
     <div id="catBar" class="cats"></div>
@@ -606,6 +639,7 @@ export async function renderFiveStarOrderMenuPage(req, res) {
         <button onclick="closeCart()" style="background:none;border:none;color:#b8ab96;font-size:20px;cursor:pointer;">✕</button>
       </div>
       <div id="cartItemsWrap" style="margin-top:12px;"></div>
+      <div id="addonUpsellWrap"></div>
       <div style="margin-top:14px;">
         <label style="font-size:12px;color:#b8ab96;">Order Type</label>
         <select id="orderTypeInput"><option value="takeaway">Takeaway</option><option value="dine-in">Dine-In</option></select>
@@ -623,15 +657,36 @@ export async function renderFiveStarOrderMenuPage(req, res) {
     </div>
   </div>
 
+  <div id="trackModal" class="modal" onclick="if(event.target===this)closeTrackModal()">
+    <div class="sheet">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:18px;font-weight:800;color:#eab308;">📦 Live Order Status</div>
+        <button onclick="closeTrackModal()" style="background:none;border:none;color:#b8ab96;font-size:20px;cursor:pointer;">✕</button>
+      </div>
+      <div style="margin-top:12px;">
+        <label style="font-size:12px;color:#b8ab96;">WhatsApp Phone Number</label>
+        <input id="trackPhoneInput" placeholder="91XXXXXXXXXX" />
+      </div>
+      <button class="btn" style="width:100%;margin-top:12px;padding:12px;" onclick="fetchTrackStatus()">Check Live Status</button>
+      <div id="trackResult" style="margin-top:14px;font-size:14px;color:#e5dccb;"></div>
+    </div>
+  </div>
+
   <script>
     const DATA = ${JSON.stringify(bootstrapData)};
     let activeCat = 'all';
     const cart = new Map();
     document.getElementById('phoneInput').value = DATA.customer_phone || '';
+    document.getElementById('trackPhoneInput').value = DATA.customer_phone || '';
 
     function renderCats() {
       const bar = document.getElementById('catBar');
-      const pills = [{ id: 'all', name: 'All (' + DATA.items.length + ')' }, { id: 'recs', name: "⭐ Chef's Specials" }, ...DATA.categories];
+      const pills = [
+        { id: 'all', name: 'All (' + DATA.items.length + ')' },
+        { id: 'recs', name: "⭐ Chef's Specials" },
+        { id: 'under99', name: '🔥 Under ₹99' },
+        ...DATA.categories
+      ];
       bar.innerHTML = pills.map(c =>
         '<button class="cat ' + (activeCat === c.id ? 'active' : '') + '" onclick="setCat(\\'' + c.id.replace(/'/g, '') + '\\')">' + escapeJsHtml(c.name) + '</button>'
       ).join('');
@@ -665,7 +720,8 @@ export async function renderFiveStarOrderMenuPage(req, res) {
       const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
       const list = DATA.items.filter(it => {
         if (activeCat === 'recs' && !it.isBestseller) return false;
-        if (activeCat !== 'all' && activeCat !== 'recs' && it.category_id !== activeCat) return false;
+        if (activeCat === 'under99' && it.price > 99) return false;
+        if (activeCat !== 'all' && activeCat !== 'recs' && activeCat !== 'under99' && it.category_id !== activeCat) return false;
         if (q && !it.name.toLowerCase().includes(q) && !(it.description||'').toLowerCase().includes(q)) return false;
         return true;
       });
@@ -687,7 +743,14 @@ export async function renderFiveStarOrderMenuPage(req, res) {
       document.getElementById('cartItemsWrap').innerHTML = items.map(it =>
         '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #2a241b;"><div><div style="font-weight:600;">' + escapeJsHtml(it.name) + '</div><div style="font-size:12px;color:#b8ab96;">₹' + it.price + ' × ' + it.quantity + '</div></div><div style="display:flex;align-items:center;gap:10px;"><div class="qtybar"><button class="qbtn" onclick="addQty(\\'' + it.id + '\\',-1)">−</button><span>' + it.quantity + '</span><button class="qbtn" onclick="addQty(\\'' + it.id + '\\',1)">+</button></div><b>₹' + (it.price*it.quantity) + '</b></div></div>'
       ).join('');
-      document.getElementById('sheetPayBtn').textContent = DATA.store_open ? ('Pay ₹' + total + ' & Confirm Order') : 'Store Closed';
+      const addon = DATA.addon_item;
+      const upsellWrap = document.getElementById('addonUpsellWrap');
+      if (addon && !cart.has(addon.id)) {
+        upsellWrap.innerHTML = '<div class="upsell"><div><div style="font-size:12px;color:#eab308;font-weight:700;">🍟 Complete Your Meal</div><div style="font-size:14px;font-weight:600;">' + escapeJsHtml(addon.name) + ' • ₹' + addon.price + '</div></div><button class="btn" onclick="addQty(\\'' + addon.id + '\\',1)">+ Add ₹' + addon.price + '</button></div>';
+      } else {
+        upsellWrap.innerHTML = '';
+      }
+      document.getElementById('sheetPayBtn').textContent = DATA.store_open ? ('Pay ₹' + total + ' with Razorpay') : 'Store Closed';
       document.getElementById('sheetPayBtn').disabled = !DATA.store_open;
     }
     async function payNow(){
@@ -698,7 +761,7 @@ export async function renderFiveStarOrderMenuPage(req, res) {
       const order_type = document.getElementById('orderTypeInput').value;
       const items = getCartArray().map(it => ({ id: it.id, quantity: it.quantity }));
       if (!name || !phone || !items.length){ errEl.textContent = 'Please enter your name, phone, and at least 1 item.'; return; }
-      errEl.textContent = ''; btn.disabled = true; btn.textContent = 'Starting Razorpay...';
+      errEl.textContent = ''; btn.disabled = true; btn.textContent = 'Opening Razorpay...';
       try {
         const res = await fetch('/api/fivestar/order/create-session', {
           method: 'POST',
@@ -707,9 +770,83 @@ export async function renderFiveStarOrderMenuPage(req, res) {
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || 'Could not start checkout');
-        window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(data.token);
+
+        if (typeof window.Razorpay !== 'function') {
+          window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(data.token);
+          return;
+        }
+
+        const rzpOptions = {
+          key: data.key_id,
+          amount: data.amount_paise,
+          currency: 'INR',
+          name: 'Five Star Chicken Nelamangala',
+          description: data.description,
+          prefill: { name: data.customer_name, contact: data.customer_phone },
+          theme: { color: '#eab308' },
+          modal: {
+            ondismiss: function () {
+              btn.disabled = false;
+              renderCartSheet();
+            }
+          },
+          handler: async function (response) {
+            btn.disabled = true;
+            btn.textContent = 'Confirming order...';
+            try {
+              const completeRes = await fetch('/api/fivestar/checkout/' + encodeURIComponent(data.token) + '/complete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  razorpay_payment_id: response.razorpay_payment_id || '',
+                  razorpay_order_id: response.razorpay_order_id || '',
+                  razorpay_signature: response.razorpay_signature || ''
+                })
+              });
+              const completeData = await completeRes.json();
+              if (!completeRes.ok || !completeData.ok) throw new Error(completeData.error || 'Failed to record paid order');
+              window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(data.token);
+            } catch (err) {
+              errEl.textContent = err.message || 'Order confirmation error';
+              btn.disabled = false;
+              renderCartSheet();
+            }
+          }
+        };
+        if (data.razorpay_order_id) rzpOptions.order_id = data.razorpay_order_id;
+        const rzp = new window.Razorpay(rzpOptions);
+        rzp.on('payment.failed', function (resp) {
+          errEl.textContent = (resp && resp.error && resp.error.description) || 'Payment failed. Please try again.';
+          btn.disabled = false;
+          renderCartSheet();
+        });
+        rzp.open();
       } catch (e) {
         errEl.textContent = e.message || 'Error'; btn.disabled = false; renderCartSheet();
+      }
+    }
+    function openTrackModal(){ document.getElementById('trackModal').style.display = 'flex'; }
+    function closeTrackModal(){ document.getElementById('trackModal').style.display = 'none'; }
+    async function fetchTrackStatus(){
+      const phone = (document.getElementById('trackPhoneInput').value || '').trim();
+      const box = document.getElementById('trackResult');
+      if (!phone){ box.textContent = 'Enter your WhatsApp number.'; return; }
+      box.textContent = 'Checking live kitchen status...';
+      try {
+        const res = await fetch('/api/fivestar/order/track?phone=' + encodeURIComponent(phone));
+        const d = await res.json();
+        if (d.ok) {
+          box.innerHTML = '<div style="background:#110e0b;border:1px solid #352d20;border-radius:12px;padding:12px;">' +
+            '<div><b>Order #:</b> ' + escapeJsHtml(d.order_number || '-') + '</div>' +
+            '<div style="margin-top:4px;"><b>Status:</b> <span style="color:#4ade80;">' + escapeJsHtml(d.status || 'Active') + '</span></div>' +
+            '<div style="margin-top:4px;"><b>Total:</b> ₹' + escapeJsHtml(d.total ?? '-') + '</div>' +
+            (d.bill_url ? '<div style="margin-top:8px;"><a href="' + escapeJsHtml(d.bill_url) + '" style="color:#eab308;font-weight:700;">Open Live Bill →</a></div>' : '') +
+            '</div>';
+        } else {
+          box.textContent = d.message || d.error || 'No active paid order found.';
+        }
+      } catch (e) {
+        box.textContent = 'Unable to fetch order status right now.';
       }
     }
     renderCats(); renderMenu();
@@ -720,6 +857,33 @@ export async function renderFiveStarOrderMenuPage(req, res) {
   } catch (error) {
     console.error('[FiveStarOrder] render error:', error);
     return res.status(500).send('Unable to load menu right now.');
+  }
+}
+
+export async function trackFiveStarOrder(req, res) {
+  try {
+    const phone = String(req.query.phone || '').trim();
+    if (!phone) {
+      return res.status(400).json({ ok: false, error: 'Phone number is required.' });
+    }
+    const response = await fetch(
+      `${FIVESTAR_API_BASE}?action=order_status&phone=${encodeURIComponent(phone)}`,
+      { method: 'GET', signal: AbortSignal.timeout(6500) }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data?.ok) {
+      return res.json({
+        ...data,
+        ok: true,
+        bill_url: resolveBillHref(data.bill_url, data.order_number)
+      });
+    }
+    return res.json({
+      ok: false,
+      message: data?.message || 'No active paid order found for this number.'
+    });
+  } catch (error) {
+    return res.status(500).json({ ok: false, error: error.message || 'Unable to check order status.' });
   }
 }
 
@@ -770,7 +934,7 @@ export async function createFiveStarOrderSession(req, res) {
     const totalNum = Number(cartState.order_total) || 0;
     const token = crypto.randomBytes(16).toString('hex');
 
-    await FiveStarCheckoutSession.create({
+    const session = await FiveStarCheckoutSession.create({
       token,
       user_id: userId,
       whatsapp_phone_id: whatsappPhoneId || undefined,
@@ -783,7 +947,25 @@ export async function createFiveStarOrderSession(req, res) {
       status: 'pending_payment'
     });
 
-    return res.json({ ok: true, token });
+    const prepared = await prepareRazorpayCheckoutParams(
+      session || {
+        token,
+        user_id: userId,
+        customer_phone: customerPhone,
+        customer_name: customerName,
+        items: cartState.cart_items,
+        total: totalNum
+      },
+      snapshot
+    );
+    if (!prepared.ok) {
+      return res.status(prepared.status).json({ ok: false, error: prepared.error });
+    }
+
+    return res.json({
+      ...prepared.payload,
+      token
+    });
   } catch (error) {
     console.error('[FiveStarOrder] create-session error:', error);
     return res.status(500).json({ ok: false, error: error.message || 'Failed to create checkout session.' });

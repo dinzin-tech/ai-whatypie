@@ -465,11 +465,13 @@ class AutomationEngine {
 
             const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
             const isFsButton = String(eventData.interactive_id || '').startsWith('fs:');
-            const hasActiveStep = !shouldExecute && !isFsButton
+            const normalizedLowerMsg = String(message || '').trim().toLowerCase();
+            const isTrackCmd = ['track', 'track order', 'my order', 'status', 'order status'].includes(normalizedLowerMsg);
+            const hasActiveStep = !shouldExecute && !isFsButton && !isTrackCmd
               ? await fivestarBotService.hasPendingInputStep(userId, eventData.whatsappPhoneNumberId, senderNumber)
               : false;
 
-            if (shouldExecute || isFsButton || hasActiveStep) {
+            if (shouldExecute || isFsButton || isTrackCmd || hasActiveStep) {
               console.log(`Executing Five Star Concierge turn for: ${message || eventData.interactive_id}`);
               await fivestarBotService.handleTurn({
                 event_type: 'message_received',

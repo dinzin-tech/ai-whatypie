@@ -170,27 +170,50 @@ class FiveStarBotService {
     const baseUrl = fivestarMenuService.getPublicBaseUrl();
     const shortVisualUrl = baseUrl && session.short_code
       ? `${baseUrl}/api/fivestar/m/${session.short_code}`
-      : '';
+      : (baseUrl ? `${baseUrl}/api/fivestar/order` : 'https://fivestarnelamangala.in/order');
 
     const banner = fivestarMenuService.getIstGreetingBanner();
+    const totalItems = snapshot.items?.length || 74;
     const text =
       `${banner}\n` +
       `🍗 *Five Star Chicken — Nelamangala*\n` +
       `🟢 Kitchen Live • Ready in ~12–15 mins\n` +
-      (deals.hero_caption ? `\n${deals.hero_caption}` : '') +
-      (shortVisualUrl ? `\n\n📱 *Visual Photo Menu:*\n${shortVisualUrl}` : '');
+      (deals.hero_caption ? `\n${deals.hero_caption}\n` : '\n') +
+      `\nTap *Order Online* below to browse all ${totalItems} dishes with photos & pay securely.\n` +
+      `💬 _Reply *track* anytime for live order status._`;
 
-    const totalItems = snapshot.items?.length || 74;
-    await this.sendButtonCard(ctx, {
-      imageUrl: deals.hero_image || '',
+    const heroImg = deals.hero_image || '';
+    const ctaUrlPayload = {
+      messageType: 'interactive',
+      interactiveType: 'cta_url',
       messageText: text,
-      footerText: '100% Halal Crispy Chicken • Pay Online to Confirm',
-      buttonParams: [
-        { id: 'fs:deals', title: '🔥 Deals & Picks' },
-        { id: 'fs:menu:0', title: `📋 Full Menu (${totalItems})`.slice(0, 20) },
-        { id: 'fs:track', title: '📦 Track Order' }
-      ]
-    });
+      footerText: '100% Halal • Online Order & Razorpay',
+      ...(heroImg && !String(heroImg).includes('{{')
+        ? {
+            mediaUrl: heroImg,
+            file: {
+              originalname: 'fivestar-menu.jpg',
+              mimetype: heroImg.endsWith('.png') ? 'image/png' : 'image/jpeg',
+              buffer: null,
+              url: heroImg
+            }
+          }
+        : {}),
+      buttonParams: {
+        display_text: 'Order Online 🍗',
+        url: shortVisualUrl
+      }
+    };
+
+    try {
+      await this.sendMessage(ctx, ctaUrlPayload);
+    } catch (ctaErr) {
+      console.warn('[FiveStarBot] welcome cta_url failed, falling back to text link:', ctaErr.message);
+      await this.sendMessage(ctx, {
+        messageType: 'text',
+        messageText: `${text}\n\n🔗 ${shortVisualUrl}`
+      });
+    }
   }
 
   async sendDealsList(ctx, session, snapshot) {
@@ -749,11 +772,16 @@ class FiveStarBotService {
 
       const alwaysMenu = new Set(['menu', 'restart', 'start', 'reset']);
       const greetingWords = new Set(['hi', 'hello', 'hlo', 'hii', 'hey', 'order']);
+      const trackWords = new Set(['track', 'track order', 'my order', 'status', 'order status']);
       if (alwaysMenu.has(lowerText) || (session.step !== 'awaiting_name' && greetingWords.has(lowerText))) {
         session.cart_items = [];
         session.pending_item = null;
         session.pending_addon = null;
         await this.sendWelcome(ctx, session, snapshot);
+        return { success: true, output: inputData };
+      }
+      if (session.step !== 'awaiting_name' && trackWords.has(lowerText)) {
+        await this.sendOrderTracking(ctx);
         return { success: true, output: inputData };
       }
 
