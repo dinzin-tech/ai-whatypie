@@ -6,57 +6,6 @@ import automationCache from '../utils/automation-cache.js';
 
 export const FIVE_STAR_FLOW_NAME = 'Five Star WhatsApp Order Booking (No-AI)';
 
-export const FIVE_STAR_COMBOS = [
-  {
-    id: 'combo-beast-feast',
-    title: 'Beast Feast Combo',
-    description: '₹399 • Crunchy chicken feast with sides & drink',
-    price: '399'
-  },
-  {
-    id: 'combo-double-impact',
-    title: 'Double Impact Combo',
-    description: '₹369 • Double chicken combo meal with fries & drink',
-    price: '369'
-  },
-  {
-    id: 'combo-cluck-patty',
-    title: 'Cluck Patty Combo',
-    description: '₹299 • Crispy chicken burger combo with fries & drink',
-    price: '299'
-  },
-  {
-    id: 'combo-pop-star',
-    title: 'Pop Star Combo',
-    description: '₹249 • Chicken popcorn combo with fries & drink',
-    price: '249'
-  },
-  {
-    id: 'combo-veg-value-meal',
-    title: 'Veg Value Meal',
-    description: '₹199 • Classic veg burger combo with fries & drink',
-    price: '199'
-  },
-  {
-    id: 'combo-paneer-delight',
-    title: 'Paneer Delight Combo',
-    description: '₹199 • Crispy paneer burger combo with fries & drink',
-    price: '199'
-  },
-  {
-    id: 'combo-crispy-n-cheesy',
-    title: 'Crispy N Cheesy Combo',
-    description: '₹199 • Cheesy crispy burger combo with fries & drink',
-    price: '199'
-  },
-  {
-    id: 'combo-smokey-wrap',
-    title: 'Smokey Wrap Combo',
-    description: '₹189 • Smokey chicken wrap combo with fries & drink',
-    price: '189'
-  }
-];
-
 function conn(id, source, target, sourceHandle = 'src', targetHandle = 'tgt') {
   return { id, source, target, sourceHandle, targetHandle };
 }
@@ -68,51 +17,6 @@ export function buildFiveStarOrderFlow(phoneDoc) {
 
   const phoneMongoId = phoneDoc._id.toString();
   const userId = phoneDoc.user_id?._id ? phoneDoc.user_id._id : phoneDoc.user_id;
-
-  const priceTiers = ['399', '369', '299', '249', '199', '189'];
-  const priceSetNodes = priceTiers.map((price, idx) => ({
-    id: `action_price_${price}`,
-    type: 'action',
-    name: `Set Price ₹${price}`,
-    position: { x: 1000, y: 400 + idx * 110 },
-    parameters: {
-      label: `Set Price ₹${price}`,
-      description: `Sets item_price = ${price}`,
-      action_type: 'set_variable',
-      parameters: {
-        variable_name: 'item_price',
-        variable_value: price
-      }
-    }
-  }));
-
-  const comboConditions = FIVE_STAR_COMBOS.map((combo) => ({
-    id: `cond_${combo.id}`,
-    field: 'selected_item_id',
-    operator: 'equals',
-    value: combo.id,
-    sourceHandle: `h_${combo.id}`
-  }));
-
-  const comboConnections = FIVE_STAR_COMBOS.map((combo) =>
-    conn(
-      `e_item_${combo.id}`,
-      'cond_item_price',
-      `action_price_${combo.price}`,
-      `h_${combo.id}`,
-      'tgt'
-    )
-  );
-
-  const priceToQtyConnections = priceTiers.map((price) =>
-    conn(
-      `e_price_${price}_qty`,
-      `action_price_${price}`,
-      'msg_ask_qty',
-      'src',
-      'tgt'
-    )
-  );
 
   const nodes = [
     {
@@ -142,19 +46,15 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       }
     },
     {
-      id: 'api_check_store',
-      type: 'api',
-      name: 'Check POS Store Open',
+      id: 'custom_check_store',
+      type: 'custom',
+      name: 'Fetch Live POS Store & Menu',
       position: { x: 450, y: 200 },
       parameters: {
-        url: 'https://fivestarnelamangala.in/dashboard/api.php?action=menu',
-        method: 'GET',
-        headers: {},
-        response_mapping: [
-          { response_path: 'store_open', variable_name: 'is_store_open' },
-          { response_path: 'status_text', variable_name: 'store_status_text' },
-          { response_path: 'message', variable_name: 'store_status_message' }
-        ]
+        label: 'Check Five Star Store & Menu',
+        description: 'Fetches live store status, all categories, and items from POS API',
+        custom_logic: 'fivestar_check_store',
+        parameters: {}
       }
     },
     {
@@ -184,9 +84,9 @@ export function buildFiveStarOrderFlow(phoneDoc) {
         nodeType: 'text_message',
         recipient: '{{senderNumber}}',
         message:
-          '🍗 *Five Star Chicken — Nelamangala*\n\n🔴 {{store_status_text}}\n{{store_status_message}}\n\nPlease message us again when we are open!',
+          '🍗 *Five Star Chicken — Nelamangala*\n\n🔴 {{store_status_text}}\n{{store_status_message}}\n\nPlease message us again during store hours!',
         message_template:
-          '🍗 *Five Star Chicken — Nelamangala*\n\n🔴 {{store_status_text}}\n{{store_status_message}}\n\nPlease message us again when we are open!'
+          '🍗 *Five Star Chicken — Nelamangala*\n\n🔴 {{store_status_text}}\n{{store_status_message}}\n\nPlease message us again during store hours!'
       }
     },
     {
@@ -199,17 +99,17 @@ export function buildFiveStarOrderFlow(phoneDoc) {
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
         message:
-          '🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\nHow would you like to proceed today?',
+          '🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\nExplore all {{total_categories}} menu categories ({{total_items}} items available now), see Chef\'s Specials, or track an existing paid order:',
         message_template:
-          '🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\nHow would you like to proceed today?',
+          '🍗 *Welcome to Five Star Chicken — Nelamangala!*\n\nExplore all {{total_categories}} menu categories ({{total_items}} items available now), see Chef\'s Specials, or track an existing paid order:',
         buttons: [
-          { text: 'Quick Order', value: 'mode_quick' },
-          { text: 'Full Menu & Pay', value: 'mode_web' },
+          { text: 'Browse Full Menu', value: 'mode_menu' },
+          { text: "Chef's Specials", value: 'mode_recs' },
           { text: 'Track My Order', value: 'mode_track' }
         ],
         button_params: [
-          { id: 'mode_quick', title: 'Quick Order' },
-          { id: 'mode_web', title: 'Full Menu & Pay' },
+          { id: 'mode_menu', title: 'Browse Full Menu' },
+          { id: 'mode_recs', title: "Chef's Specials" },
           { id: 'mode_track', title: 'Track My Order' }
         ]
       }
@@ -239,28 +139,30 @@ export function buildFiveStarOrderFlow(phoneDoc) {
             sourceHandle: 'h_mode_track'
           },
           {
-            id: 'c_mode_web',
+            id: 'c_mode_recs',
             field: 'menu_choice_id',
             operator: 'equals',
-            value: 'mode_web',
-            sourceHandle: 'h_mode_web'
+            value: 'mode_recs',
+            sourceHandle: 'h_mode_recs'
           },
           {
-            id: 'c_mode_quick',
+            id: 'c_mode_menu',
             field: 'menu_choice_id',
             operator: 'equals',
-            value: 'mode_quick',
-            sourceHandle: 'h_mode_quick'
+            value: 'mode_menu',
+            sourceHandle: 'h_mode_menu'
           }
         ],
         no_match_handle: 'no_match'
       }
     },
+
+    // ---- Track Paid Order Path ----
     {
       id: 'api_track_order',
       type: 'api',
       name: 'Fetch Order Status',
-      position: { x: 1450, y: 40 },
+      position: { x: 1450, y: 20 },
       parameters: {
         url: 'https://fivestarnelamangala.in/dashboard/api.php?action=order_status&phone={{senderNumber}}',
         method: 'GET',
@@ -279,7 +181,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'cond_track_found',
       type: 'condition',
       name: 'Order Found?',
-      position: { x: 1650, y: 40 },
+      position: { x: 1650, y: 20 },
       parameters: {
         conditions: [
           {
@@ -297,21 +199,21 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'msg_track_found',
       type: 'send_message',
       name: 'Send Order Status',
-      position: { x: 1850, y: 0 },
+      position: { x: 1850, y: -20 },
       parameters: {
         nodeType: 'text_message',
         recipient: '{{senderNumber}}',
         message:
-          '📦 *Order Status — Five Star Chicken*\n\n*Order #:* {{track_order_number}}\n*Status:* {{track_status}}\n*Total:* ₹{{track_total}}\n*Bill:* https://fivestarnelamangala.in{{track_bill_url}}',
+          '📦 *Order Status — Five Star Chicken*\n\n*Order #:* {{track_order_number}}\n*Status:* {{track_status}}\n*Total:* ₹{{track_total}}\n*Live Bill:* https://fivestarnelamangala.in{{track_bill_url}}',
         message_template:
-          '📦 *Order Status — Five Star Chicken*\n\n*Order #:* {{track_order_number}}\n*Status:* {{track_status}}\n*Total:* ₹{{track_total}}\n*Bill:* https://fivestarnelamangala.in{{track_bill_url}}'
+          '📦 *Order Status — Five Star Chicken*\n\n*Order #:* {{track_order_number}}\n*Status:* {{track_status}}\n*Total:* ₹{{track_total}}\n*Live Bill:* https://fivestarnelamangala.in{{track_bill_url}}'
       }
     },
     {
       id: 'msg_track_not_found',
       type: 'send_message',
       name: 'Send Order Not Found',
-      position: { x: 1850, y: 100 },
+      position: { x: 1850, y: 80 },
       parameters: {
         nodeType: 'text_message',
         recipient: '{{senderNumber}}',
@@ -319,94 +221,394 @@ export function buildFiveStarOrderFlow(phoneDoc) {
         message_template: 'ℹ️ {{track_message}}'
       }
     },
+
+    // ---- Chef's Recommendations Showcase ----
     {
-      id: 'cta_full_menu',
-      type: 'cta_button',
-      name: 'Send Full Menu CTA',
-      position: { x: 1450, y: 200 },
+      id: 'custom_load_recs',
+      type: 'custom',
+      name: "Load Chef's Specials",
+      position: { x: 1450, y: 220 },
       parameters: {
-        recipient: '{{senderNumber}}',
-        text: 'Browse our complete Five Star Chicken menu and pay online via UPI or card:',
-        button_text: 'Open Full Menu',
-        url: 'https://fivestarnelamangala.in/order'
+        label: "Load Chef's Recommendations",
+        description: 'Selects bestsellers/recommended signature items and resolves photo preview',
+        custom_logic: 'fivestar_load_recommendations',
+        parameters: {}
       }
     },
     {
-      id: 'msg_menu_list',
+      id: 'cond_recs_photo',
+      type: 'condition',
+      name: 'Has Recommendation Photo?',
+      position: { x: 1650, y: 220 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_recs_img',
+            field: 'recs_preview_image',
+            operator: 'is_not_empty',
+            value: true,
+            sourceHandle: 'h_has_recs_photo'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'msg_recs_photo',
       type: 'send_message',
-      name: 'Send Combo Menu List',
-      position: { x: 400, y: 450 },
+      name: 'Send Recommendation Photo',
+      position: { x: 1850, y: 180 },
+      parameters: {
+        nodeType: 'media_message',
+        recipient: '{{senderNumber}}',
+        media_url: '{{recs_preview_image}}',
+        message: '{{recs_preview_caption}}',
+        message_template: '{{recs_preview_caption}}'
+      }
+    },
+    {
+      id: 'msg_recs_list',
+      type: 'send_message',
+      name: 'Send Recommendations List',
+      position: { x: 2050, y: 220 },
       parameters: {
         nodeType: 'list_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'list',
-        headerText: 'Five Star Combos',
-        bodyText: 'Tap "Choose Combo" below to pick your meal:',
-        footerText: 'Fresh & Crispy • Nelamangala',
-        buttonText: 'Choose Combo',
-        sections: [
-          {
-            title: 'Popular Combos',
-            items: FIVE_STAR_COMBOS.map(({ id, title, description }) => ({
-              id,
-              title,
-              description
-            }))
-          }
-        ],
-        message_template: 'Tap *Choose Combo* below to pick your meal:',
+        message_template:
+          '⭐ *Chef\'s Recommended Picks — Five Star Chicken*\n\nTap *Choose Special* below to order any recommended dish (or browse all categories):',
         list_params: {
-          header: 'Five Star Combos',
-          body: 'Tap "Choose Combo" below to pick your meal:',
+          header: "Chef's Specials",
+          body: '⭐ Tap "Choose Special" below to view & order our top recommendations:',
           footer: 'Fresh & Crispy • Nelamangala',
-          buttonTitle: 'Choose Combo',
-          sectionTitle: 'Popular Combos',
-          items: FIVE_STAR_COMBOS.map(({ id, title, description }) => ({
-            id,
-            title,
-            description
-          }))
+          buttonTitle: 'Choose Special',
+          sectionTitle: 'Recommended For You',
+          dynamic_items_path: 'dynamic_list_items',
+          title_field: 'title',
+          description_field: 'description',
+          id_field: 'id'
+        }
+      }
+    },
+
+    // ---- Dynamic Category Browser (All 11 Categories, Paginated) ----
+    {
+      id: 'custom_load_categories',
+      type: 'custom',
+      name: 'Load Categories Page',
+      position: { x: 1450, y: 420 },
+      parameters: {
+        label: 'Load Menu Categories',
+        description: 'Loads paginated list of all active categories',
+        custom_logic: 'fivestar_load_categories',
+        parameters: { reset: true }
+      }
+    },
+    {
+      id: 'custom_load_categories_next',
+      type: 'custom',
+      name: 'Next Categories Page',
+      position: { x: 1450, y: 540 },
+      parameters: {
+        label: 'Next Categories Page',
+        description: 'Advances category pagination',
+        custom_logic: 'fivestar_load_categories',
+        parameters: { page_action: 'next' }
+      }
+    },
+    {
+      id: 'custom_load_categories_prev',
+      type: 'custom',
+      name: 'Prev Categories Page',
+      position: { x: 1450, y: 650 },
+      parameters: {
+        label: 'Prev Categories Page',
+        description: 'Goes back to previous categories page',
+        custom_logic: 'fivestar_load_categories',
+        parameters: { page_action: 'prev' }
+      }
+    },
+    {
+      id: 'msg_categories_list',
+      type: 'send_message',
+      name: 'Send All Menu Categories List',
+      position: { x: 1680, y: 420 },
+      parameters: {
+        nodeType: 'list_message',
+        recipient: '{{senderNumber}}',
+        interactive_type: 'list',
+        message_template: '🍽️ *Five Star Full Menu* — Pick a category below:',
+        list_params: {
+          header: 'Five Star Full Menu',
+          body: 'Browse all {{total_categories}} categories ({{total_items}} dishes in stock). Tap "Browse Menu" below:',
+          footer: 'Fresh & Crispy • Nelamangala',
+          buttonTitle: 'Browse Menu',
+          sectionTitle: 'Menu Categories',
+          dynamic_items_path: 'dynamic_list_items',
+          title_field: 'title',
+          description_field: 'description',
+          id_field: 'id'
         }
       }
     },
     {
+      id: 'wait_cat',
+      type: 'wait_for_reply',
+      name: 'Wait for Category Choice',
+      position: { x: 1880, y: 420 },
+      parameters: {
+        variable_name: 'selected_category',
+        timeout_hours: 2
+      }
+    },
+    {
+      id: 'cond_cat_choice',
+      type: 'condition',
+      name: 'Route Category Choice',
+      position: { x: 2080, y: 420 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_cat_recs',
+            field: 'selected_category_id',
+            operator: 'equals',
+            value: 'cat_recs',
+            sourceHandle: 'h_cat_recs'
+          },
+          {
+            id: 'c_cat_next',
+            field: 'selected_category_id',
+            operator: 'equals',
+            value: 'cat_page_next',
+            sourceHandle: 'h_cat_next'
+          },
+          {
+            id: 'c_cat_prev',
+            field: 'selected_category_id',
+            operator: 'equals',
+            value: 'cat_page_prev',
+            sourceHandle: 'h_cat_prev'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+
+    // ---- Dynamic Category Items Browser (All 74 Items, Paginated + Category Photo) ----
+    {
+      id: 'custom_load_items',
+      type: 'custom',
+      name: 'Load Category Items',
+      position: { x: 2300, y: 420 },
+      parameters: {
+        label: 'Load Category Items',
+        description: 'Loads paginated menu items for the selected category',
+        custom_logic: 'fivestar_load_category_items',
+        parameters: {}
+      }
+    },
+    {
+      id: 'custom_load_items_next',
+      type: 'custom',
+      name: 'Next Items Page',
+      position: { x: 2300, y: 540 },
+      parameters: {
+        label: 'Next Items Page',
+        description: 'Advances item pagination within category',
+        custom_logic: 'fivestar_load_category_items',
+        parameters: { page_action: 'next' }
+      }
+    },
+    {
+      id: 'custom_load_items_prev',
+      type: 'custom',
+      name: 'Prev Items Page',
+      position: { x: 2300, y: 650 },
+      parameters: {
+        label: 'Prev Items Page',
+        description: 'Returns to previous item page within category',
+        custom_logic: 'fivestar_load_category_items',
+        parameters: { page_action: 'prev' }
+      }
+    },
+    {
+      id: 'cond_cat_photo',
+      type: 'condition',
+      name: 'Has Category Photo?',
+      position: { x: 2520, y: 420 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_cat_img',
+            field: 'category_preview_image',
+            operator: 'is_not_empty',
+            value: true,
+            sourceHandle: 'h_has_cat_photo'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'msg_cat_photo',
+      type: 'send_message',
+      name: 'Send Category Photo Preview',
+      position: { x: 2720, y: 360 },
+      parameters: {
+        nodeType: 'media_message',
+        recipient: '{{senderNumber}}',
+        media_url: '{{category_preview_image}}',
+        message: '📸 *{{selected_category_name}}* — Preview',
+        message_template: '📸 *{{selected_category_name}}* — Preview'
+      }
+    },
+    {
+      id: 'msg_category_items_list',
+      type: 'send_message',
+      name: 'Send Category Items List',
+      position: { x: 2920, y: 420 },
+      parameters: {
+        nodeType: 'list_message',
+        recipient: '{{senderNumber}}',
+        interactive_type: 'list',
+        message_template: '{{category_items_caption}}',
+        list_params: {
+          header: '{{selected_category_name}}',
+          body: '{{category_items_caption}}',
+          footer: 'Tap an item to view its photo & order',
+          buttonTitle: 'Choose Item',
+          sectionTitle: 'Available Items',
+          dynamic_items_path: 'dynamic_list_items',
+          title_field: 'title',
+          description_field: 'description',
+          id_field: 'id'
+        }
+      }
+    },
+
+    // ---- Wait & Route Selected Item (shared by Recommendations & Category Items) ----
+    {
       id: 'wait_item',
       type: 'wait_for_reply',
-      name: 'Wait for Combo Selection',
-      position: { x: 600, y: 450 },
+      name: 'Wait for Item Selection',
+      position: { x: 3120, y: 320 },
       parameters: {
         variable_name: 'selected_item',
         timeout_hours: 2
       }
     },
     {
-      id: 'cond_item_price',
+      id: 'cond_item_nav',
       type: 'condition',
-      name: 'Match Selected Combo & Price',
-      position: { x: 800, y: 450 },
+      name: 'Check Item Nav or Dish',
+      position: { x: 3320, y: 320 },
       parameters: {
-        conditions: comboConditions,
+        conditions: [
+          {
+            id: 'c_item_next',
+            field: 'selected_item_id',
+            operator: 'equals',
+            value: 'item_page_next',
+            sourceHandle: 'h_item_next'
+          },
+          {
+            id: 'c_item_prev',
+            field: 'selected_item_id',
+            operator: 'equals',
+            value: 'item_page_prev',
+            sourceHandle: 'h_item_prev'
+          },
+          {
+            id: 'c_back_cats',
+            field: 'selected_item_id',
+            operator: 'equals',
+            value: 'back_to_categories',
+            sourceHandle: 'h_back_cats'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'custom_resolve_item',
+      type: 'custom',
+      name: 'Resolve Selected Menu Item',
+      position: { x: 3520, y: 320 },
+      parameters: {
+        label: 'Resolve Selected Item & Photo',
+        description: 'Resolves item price, description, and JPEG/PNG photo from live menu',
+        custom_logic: 'fivestar_resolve_item',
+        parameters: {}
+      }
+    },
+    {
+      id: 'cond_item_valid',
+      type: 'condition',
+      name: 'Is Valid Dish?',
+      position: { x: 3720, y: 320 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_item_valid',
+            field: 'item_is_valid',
+            operator: 'equals',
+            value: true,
+            sourceHandle: 'h_item_valid'
+          }
+        ],
         no_match_handle: 'no_match'
       }
     },
     {
       id: 'msg_invalid_item',
       type: 'send_message',
-      name: 'Prompt Valid List Tap',
-      position: { x: 800, y: 300 },
+      name: 'Prompt Valid List Selection',
+      position: { x: 3720, y: 160 },
       parameters: {
         nodeType: 'text_message',
         recipient: '{{senderNumber}}',
-        message: 'Please tap *Choose Combo* from the menu list to select an item.',
-        message_template: 'Please tap *Choose Combo* from the menu list to select an item.'
+        message: 'Please tap an item from the menu list to continue.',
+        message_template: 'Please tap an item from the menu list to continue.'
       }
     },
-    ...priceSetNodes,
+
+    // ---- Send Selected Item Photo + Ask Quantity ----
+    {
+      id: 'cond_item_photo',
+      type: 'condition',
+      name: 'Has Item Photo?',
+      position: { x: 3920, y: 320 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_has_item_photo',
+            field: 'item_image_url',
+            operator: 'is_not_empty',
+            value: true,
+            sourceHandle: 'h_has_item_photo'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'msg_item_photo',
+      type: 'send_message',
+      name: 'Send Item Photo',
+      position: { x: 4120, y: 260 },
+      parameters: {
+        nodeType: 'media_message',
+        recipient: '{{senderNumber}}',
+        media_url: '{{item_image_url}}',
+        message: '🍗 *{{selected_item}}* — ₹{{item_price}}\n{{item_description}}',
+        message_template: '🍗 *{{selected_item}}* — ₹{{item_price}}\n{{item_description}}'
+      }
+    },
     {
       id: 'msg_ask_qty',
       type: 'send_message',
       name: 'Ask Quantity',
-      position: { x: 1220, y: 550 },
+      position: { x: 4320, y: 320 },
       parameters: {
         nodeType: 'button_message',
         recipient: '{{senderNumber}}',
@@ -431,23 +633,131 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'wait_qty',
       type: 'wait_for_reply',
       name: 'Wait for Quantity',
-      position: { x: 1420, y: 550 },
+      position: { x: 4520, y: 320 },
       parameters: {
         variable_name: 'item_qty',
         timeout_hours: 2
       }
     },
+
+    // ---- Smart Add-On Recommendation ----
     {
-      id: 'msg_ask_order_type',
+      id: 'custom_load_addon',
+      type: 'custom',
+      name: 'Load Add-On Recommendation',
+      position: { x: 4720, y: 320 },
+      parameters: {
+        label: 'Load Recommended Add-On',
+        description: 'Suggests a popular pairing add-on or cooler with photo',
+        custom_logic: 'fivestar_load_addon',
+        parameters: {}
+      }
+    },
+    {
+      id: 'cond_has_addon',
+      type: 'condition',
+      name: 'Has Add-On Suggestion?',
+      position: { x: 4920, y: 320 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_has_addon',
+            field: 'has_addon_suggestion',
+            operator: 'equals',
+            value: true,
+            sourceHandle: 'h_has_addon'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'cond_addon_photo',
+      type: 'condition',
+      name: 'Has Add-On Photo?',
+      position: { x: 5120, y: 260 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_addon_img',
+            field: 'addon_image_url',
+            operator: 'is_not_empty',
+            value: true,
+            sourceHandle: 'h_has_addon_photo'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'msg_addon_photo',
       type: 'send_message',
-      name: 'Ask Order Type',
-      position: { x: 1620, y: 550 },
+      name: 'Send Add-On Photo',
+      position: { x: 5320, y: 200 },
+      parameters: {
+        nodeType: 'media_message',
+        recipient: '{{senderNumber}}',
+        media_url: '{{addon_image_url}}',
+        message: '{{addon_prompt_text}}',
+        message_template: '{{addon_prompt_text}}'
+      }
+    },
+    {
+      id: 'msg_ask_addon',
+      type: 'send_message',
+      name: 'Offer Add-On Buttons',
+      position: { x: 5520, y: 260 },
       parameters: {
         nodeType: 'button_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
-        message: 'How would you like to enjoy your order?',
-        message_template: 'How would you like to enjoy your order?',
+        message: 'Would you like to add *{{addon_name}}* (+₹{{addon_price}})?',
+        message_template: 'Would you like to add *{{addon_name}}* (+₹{{addon_price}})?',
+        buttons: [
+          { text: 'Add (+₹{{addon_price}})', value: 'addon_add' },
+          { text: 'Skip Add-On', value: 'addon_skip' }
+        ],
+        button_params: [
+          { id: 'addon_add', title: 'Add (+₹{{addon_price}})' },
+          { id: 'addon_skip', title: 'Skip Add-On' }
+        ]
+      }
+    },
+    {
+      id: 'wait_addon',
+      type: 'wait_for_reply',
+      name: 'Wait for Add-On Choice',
+      position: { x: 5720, y: 260 },
+      parameters: {
+        variable_name: 'addon_choice',
+        timeout_hours: 2
+      }
+    },
+    {
+      id: 'custom_apply_addon',
+      type: 'custom',
+      name: 'Calculate Order Total',
+      position: { x: 5920, y: 320 },
+      parameters: {
+        label: 'Apply Add-On & Total',
+        description: 'Computes order_total from item price, qty, and add-on',
+        custom_logic: 'fivestar_apply_addon',
+        parameters: {}
+      }
+    },
+
+    // ---- Order Type & Customer Name (No table_number) ----
+    {
+      id: 'msg_ask_order_type',
+      type: 'send_message',
+      name: 'Ask Order Type',
+      position: { x: 6120, y: 320 },
+      parameters: {
+        nodeType: 'button_message',
+        recipient: '{{senderNumber}}',
+        interactive_type: 'button',
+        message: 'How would you like to receive your order?',
+        message_template: 'How would you like to receive your order?',
         buttons: [
           { text: 'Takeaway', value: 'type_takeaway' },
           { text: 'Dine-In', value: 'type_dine_in' }
@@ -462,7 +772,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'wait_order_type',
       type: 'wait_for_reply',
       name: 'Wait for Order Type',
-      position: { x: 1820, y: 550 },
+      position: { x: 6320, y: 320 },
       parameters: {
         variable_name: 'order_type_choice',
         timeout_hours: 2
@@ -472,7 +782,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'cond_order_type',
       type: 'condition',
       name: 'Route Order Type',
-      position: { x: 2020, y: 550 },
+      position: { x: 6520, y: 320 },
       parameters: {
         conditions: [
           {
@@ -490,7 +800,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'action_order_type_dine_in',
       type: 'action',
       name: 'Set Order Type Dine-In',
-      position: { x: 2220, y: 480 },
+      position: { x: 6720, y: 260 },
       parameters: {
         label: 'Set Order Type: Dine-In',
         description: 'Sets order_type = dine-in',
@@ -505,7 +815,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'action_order_type_takeaway',
       type: 'action',
       name: 'Set Order Type Takeaway',
-      position: { x: 2220, y: 620 },
+      position: { x: 6720, y: 380 },
       parameters: {
         label: 'Set Order Type: Takeaway',
         description: 'Sets order_type = takeaway',
@@ -520,7 +830,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'msg_ask_name',
       type: 'send_message',
       name: 'Ask Customer Name',
-      position: { x: 2420, y: 550 },
+      position: { x: 6920, y: 320 },
       parameters: {
         nodeType: 'text_message',
         recipient: '{{senderNumber}}',
@@ -532,32 +842,34 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       id: 'wait_name',
       type: 'wait_for_reply',
       name: 'Wait for Customer Name',
-      position: { x: 2620, y: 550 },
+      position: { x: 7120, y: 320 },
       parameters: {
         variable_name: 'customer_name',
         timeout_hours: 2
       }
     },
+
+    // ---- Payment-Gated Confirmation (No booking without payment) ----
     {
       id: 'msg_confirm_order',
       type: 'send_message',
-      name: 'Send Order Confirmation Summary',
-      position: { x: 2820, y: 550 },
+      name: 'Review Order & Payment Gate',
+      position: { x: 7320, y: 320 },
       parameters: {
         nodeType: 'button_message',
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
         message:
-          '🧾 *Order Summary — Five Star Chicken*\n\n• *Item:* {{selected_item}}\n• *Unit Price:* ₹{{item_price}}\n• *Quantity:* {{item_qty}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n• *Payment:* Cash / Pay at Counter\n\nPlease confirm your order below:',
+          '🧾 *Order Review — Five Star Chicken*\n\n• *Item:* {{selected_item}} × {{item_qty}} (₹{{item_price}} each){{addon_summary_line}}\n• *Total Payable:* ₹{{order_total}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n\n⚠️ *Online payment is required to confirm your booking.*\nTap *Proceed to Pay* to complete payment:',
         message_template:
-          '🧾 *Order Summary — Five Star Chicken*\n\n• *Item:* {{selected_item}}\n• *Unit Price:* ₹{{item_price}}\n• *Quantity:* {{item_qty}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n• *Payment:* Cash / Pay at Counter\n\nPlease confirm your order below:',
+          '🧾 *Order Review — Five Star Chicken*\n\n• *Item:* {{selected_item}} × {{item_qty}} (₹{{item_price}} each){{addon_summary_line}}\n• *Total Payable:* ₹{{order_total}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n\n⚠️ *Online payment is required to confirm your booking.*\nTap *Proceed to Pay* to complete payment:',
         buttons: [
-          { text: 'Confirm Order', value: 'confirm_order' },
+          { text: 'Proceed to Pay', value: 'confirm_pay' },
           { text: 'Change Item', value: 'restart_order' },
           { text: 'Cancel', value: 'cancel_order' }
         ],
         button_params: [
-          { id: 'confirm_order', title: 'Confirm Order' },
+          { id: 'confirm_pay', title: 'Proceed to Pay' },
           { id: 'restart_order', title: 'Change Item' },
           { id: 'cancel_order', title: 'Cancel' }
         ]
@@ -566,8 +878,8 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     {
       id: 'wait_confirm',
       type: 'wait_for_reply',
-      name: 'Wait for Confirmation',
-      position: { x: 3020, y: 550 },
+      name: 'Wait for Payment Decision',
+      position: { x: 7520, y: 320 },
       parameters: {
         variable_name: 'confirm_choice',
         timeout_hours: 2
@@ -576,16 +888,16 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     {
       id: 'cond_confirm',
       type: 'condition',
-      name: 'Handle Confirmation Choice',
-      position: { x: 3220, y: 550 },
+      name: 'Handle Checkout Choice',
+      position: { x: 7720, y: 320 },
       parameters: {
         conditions: [
           {
-            id: 'c_confirm',
+            id: 'c_confirm_pay',
             field: 'confirm_choice_id',
             operator: 'equals',
-            value: 'confirm_order',
-            sourceHandle: 'h_confirm_order'
+            value: 'confirm_pay',
+            sourceHandle: 'h_confirm_pay'
           },
           {
             id: 'c_restart',
@@ -606,112 +918,50 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       }
     },
     {
+      id: 'custom_prepare_checkout',
+      type: 'custom',
+      name: 'Build Online Checkout URL',
+      position: { x: 7920, y: 240 },
+      parameters: {
+        label: 'Prepare Payment Checkout URL',
+        description: 'Builds URL-encoded checkout link without placing any unpaid booking',
+        custom_logic: 'fivestar_prepare_checkout',
+        parameters: {}
+      }
+    },
+    {
+      id: 'cta_payment_checkout',
+      type: 'cta_button',
+      name: 'Send Pay & Complete Order CTA',
+      position: { x: 8120, y: 240 },
+      parameters: {
+        recipient: '{{senderNumber}}',
+        text:
+          '💳 *Complete Online Payment (₹{{order_total}})*\n\nYour booking is *pending payment* and will only be confirmed once payment succeeds on our secure checkout page.\n\nAfter paying, reply *menu* and tap *Track My Order* anytime to view your live kitchen status.',
+        button_text: 'Pay ₹{{order_total}} Now',
+        url: '{{checkout_url}}'
+      }
+    },
+    {
       id: 'msg_order_cancelled',
       type: 'send_message',
       name: 'Send Order Cancelled',
-      position: { x: 3420, y: 700 },
+      position: { x: 7920, y: 420 },
       parameters: {
         nodeType: 'text_message',
         recipient: '{{senderNumber}}',
         message:
-          '❌ Your order has been cancelled. Reply *hi* or *order* anytime to start a new order!',
+          '❌ Your order was not booked. Reply *hi* or *menu* anytime to browse again!',
         message_template:
-          '❌ Your order has been cancelled. Reply *hi* or *order* anytime to start a new order!'
-      }
-    },
-    {
-      id: 'api_submit_order',
-      type: 'api',
-      name: 'Submit Order to POS',
-      position: { x: 3420, y: 500 },
-      parameters: {
-        url: 'https://fivestarnelamangala.in/dashboard/api.php?action=submit_order',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: {
-          customer_name: '{{customer_name}}',
-          customer_phone: '{{senderNumber}}',
-          order_type: '{{order_type}}',
-          payment_status: 'unpaid',
-          payment_method: 'cash',
-          items: [
-            {
-              id: '{{selected_item_id}}',
-              name: '{{selected_item}}',
-              price: '{{item_price}}',
-              quantity: '{{item_qty}}'
-            }
-          ]
-        },
-        response_mapping: [
-          { response_path: 'ok', variable_name: 'submit_ok' },
-          { response_path: 'order_number', variable_name: 'order_number' },
-          { response_path: 'bill_url', variable_name: 'bill_url' },
-          { response_path: 'error', variable_name: 'submit_error' }
-        ]
-      }
-    },
-    {
-      id: 'cond_submit_result',
-      type: 'condition',
-      name: 'POS Submit Succeeded?',
-      position: { x: 3620, y: 500 },
-      parameters: {
-        conditions: [
-          {
-            id: 'c_submit_ok',
-            field: 'submit_ok',
-            operator: 'equals',
-            value: true,
-            sourceHandle: 'h_submit_ok'
-          }
-        ],
-        no_match_handle: 'no_match'
-      }
-    },
-    {
-      id: 'msg_order_success',
-      type: 'send_message',
-      name: 'Send Order Confirmation & Token',
-      position: { x: 3820, y: 440 },
-      parameters: {
-        nodeType: 'text_message',
-        recipient: '{{senderNumber}}',
-        message:
-          '✅ *Order Confirmed — Five Star Chicken!*\n\n🎟️ *Token #:* {{order_number}}\n🧾 *Live Bill:* {{bill_url}}\n\nYour POS receipt and live kitchen updates will arrive shortly. Thank you!',
-        message_template:
-          '✅ *Order Confirmed — Five Star Chicken!*\n\n🎟️ *Token #:* {{order_number}}\n🧾 *Live Bill:* {{bill_url}}\n\nYour POS receipt and live kitchen updates will arrive shortly. Thank you!'
-      }
-    },
-    {
-      id: 'tag_whatsapp_order',
-      type: 'add_tag',
-      name: 'Tag WhatsApp Order',
-      position: { x: 4020, y: 440 },
-      parameters: {
-        tag_name: 'WhatsApp Order'
-      }
-    },
-    {
-      id: 'msg_order_failed',
-      type: 'send_message',
-      name: 'Send Submit Error',
-      position: { x: 3820, y: 580 },
-      parameters: {
-        nodeType: 'text_message',
-        recipient: '{{senderNumber}}',
-        message: '❌ Unable to place order: {{submit_error}}',
-        message_template: '❌ Unable to place order: {{submit_error}}'
+          '❌ Your order was not booked. Reply *hi* or *menu* anytime to browse again!'
       }
     }
   ];
 
   const connections = [
     conn('e_trig_filter', 'trigger_greeting', 'filter_fivestar_phone'),
-    conn('e_filter_store', 'filter_fivestar_phone', 'api_check_store'),
-    conn('e_store_cond', 'api_check_store', 'cond_store_open'),
+    conn('e_filter_store', 'filter_fivestar_phone', 'custom_check_store'),
+    conn('e_store_cond', 'custom_check_store', 'cond_store_open'),
     conn('e_store_open', 'cond_store_open', 'msg_welcome', 'h_store_open', 'tgt'),
     conn('e_store_closed', 'cond_store_open', 'msg_store_closed', 'no_match', 'tgt'),
 
@@ -719,24 +969,72 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_wait_cond_mode', 'wait_mode', 'cond_mode'),
 
     conn('e_mode_track', 'cond_mode', 'api_track_order', 'h_mode_track', 'tgt'),
-    conn('e_mode_web', 'cond_mode', 'cta_full_menu', 'h_mode_web', 'tgt'),
-    conn('e_mode_quick', 'cond_mode', 'msg_menu_list', 'h_mode_quick', 'tgt'),
-    conn('e_mode_default', 'cond_mode', 'msg_menu_list', 'no_match', 'tgt'),
+    conn('e_mode_recs', 'cond_mode', 'custom_load_recs', 'h_mode_recs', 'tgt'),
+    conn('e_mode_menu', 'cond_mode', 'custom_load_categories', 'h_mode_menu', 'tgt'),
+    conn('e_mode_default', 'cond_mode', 'custom_load_categories', 'no_match', 'tgt'),
 
     conn('e_track_cond', 'api_track_order', 'cond_track_found'),
     conn('e_track_ok', 'cond_track_found', 'msg_track_found', 'h_track_ok', 'tgt'),
     conn('e_track_nf', 'cond_track_found', 'msg_track_not_found', 'no_match', 'tgt'),
 
-    conn('e_list_wait', 'msg_menu_list', 'wait_item'),
-    conn('e_wait_cond_item', 'wait_item', 'cond_item_price'),
-    conn('e_invalid_item', 'cond_item_price', 'msg_invalid_item', 'no_match', 'tgt'),
-    conn('e_invalid_retry_list', 'msg_invalid_item', 'msg_menu_list'),
+    // Recommendations flow
+    conn('e_recs_photo_cond', 'custom_load_recs', 'cond_recs_photo'),
+    conn('e_recs_has_photo', 'cond_recs_photo', 'msg_recs_photo', 'h_has_recs_photo', 'tgt'),
+    conn('e_recs_photo_list', 'msg_recs_photo', 'msg_recs_list'),
+    conn('e_recs_no_photo', 'cond_recs_photo', 'msg_recs_list', 'no_match', 'tgt'),
+    conn('e_recs_list_wait', 'msg_recs_list', 'wait_item'),
 
-    ...comboConnections,
-    ...priceToQtyConnections,
+    // Categories flow
+    conn('e_cats_list', 'custom_load_categories', 'msg_categories_list'),
+    conn('e_cats_next_list', 'custom_load_categories_next', 'msg_categories_list'),
+    conn('e_cats_prev_list', 'custom_load_categories_prev', 'msg_categories_list'),
+    conn('e_cats_wait', 'msg_categories_list', 'wait_cat'),
+    conn('e_wait_cat_cond', 'wait_cat', 'cond_cat_choice'),
+    conn('e_cat_recs', 'cond_cat_choice', 'custom_load_recs', 'h_cat_recs', 'tgt'),
+    conn('e_cat_next', 'cond_cat_choice', 'custom_load_categories_next', 'h_cat_next', 'tgt'),
+    conn('e_cat_prev', 'cond_cat_choice', 'custom_load_categories_prev', 'h_cat_prev', 'tgt'),
+    conn('e_cat_selected', 'cond_cat_choice', 'custom_load_items', 'no_match', 'tgt'),
 
+    // Category items + photo + pagination
+    conn('e_items_photo_cond', 'custom_load_items', 'cond_cat_photo'),
+    conn('e_items_next_photo_cond', 'custom_load_items_next', 'cond_cat_photo'),
+    conn('e_items_prev_photo_cond', 'custom_load_items_prev', 'cond_cat_photo'),
+    conn('e_cat_has_photo', 'cond_cat_photo', 'msg_cat_photo', 'h_has_cat_photo', 'tgt'),
+    conn('e_cat_photo_list', 'msg_cat_photo', 'msg_category_items_list'),
+    conn('e_cat_no_photo', 'cond_cat_photo', 'msg_category_items_list', 'no_match', 'tgt'),
+    conn('e_items_wait', 'msg_category_items_list', 'wait_item'),
+
+    // Item choice routing
+    conn('e_wait_item_nav', 'wait_item', 'cond_item_nav'),
+    conn('e_item_next', 'cond_item_nav', 'custom_load_items_next', 'h_item_next', 'tgt'),
+    conn('e_item_prev', 'cond_item_nav', 'custom_load_items_prev', 'h_item_prev', 'tgt'),
+    conn('e_item_back_cats', 'cond_item_nav', 'custom_load_categories', 'h_back_cats', 'tgt'),
+    conn('e_item_resolve', 'cond_item_nav', 'custom_resolve_item', 'no_match', 'tgt'),
+
+    conn('e_resolve_valid_cond', 'custom_resolve_item', 'cond_item_valid'),
+    conn('e_invalid_item', 'cond_item_valid', 'msg_invalid_item', 'no_match', 'tgt'),
+    conn('e_invalid_back_cats', 'msg_invalid_item', 'custom_load_categories'),
+    conn('e_valid_item_photo_cond', 'cond_item_valid', 'cond_item_photo', 'h_item_valid', 'tgt'),
+
+    // Item photo + qty
+    conn('e_item_has_photo', 'cond_item_photo', 'msg_item_photo', 'h_has_item_photo', 'tgt'),
+    conn('e_item_photo_qty', 'msg_item_photo', 'msg_ask_qty'),
+    conn('e_item_no_photo', 'cond_item_photo', 'msg_ask_qty', 'no_match', 'tgt'),
     conn('e_qty_wait', 'msg_ask_qty', 'wait_qty'),
-    conn('e_qty_order_type', 'wait_qty', 'msg_ask_order_type'),
+
+    // Add-on recommendation
+    conn('e_qty_addon', 'wait_qty', 'custom_load_addon'),
+    conn('e_addon_cond', 'custom_load_addon', 'cond_has_addon'),
+    conn('e_has_addon_photo_cond', 'cond_has_addon', 'cond_addon_photo', 'h_has_addon', 'tgt'),
+    conn('e_no_addon_apply', 'cond_has_addon', 'custom_apply_addon', 'no_match', 'tgt'),
+    conn('e_addon_has_photo', 'cond_addon_photo', 'msg_addon_photo', 'h_has_addon_photo', 'tgt'),
+    conn('e_addon_photo_ask', 'msg_addon_photo', 'msg_ask_addon'),
+    conn('e_addon_no_photo', 'cond_addon_photo', 'msg_ask_addon', 'no_match', 'tgt'),
+    conn('e_addon_wait', 'msg_ask_addon', 'wait_addon'),
+    conn('e_addon_apply', 'wait_addon', 'custom_apply_addon'),
+
+    // Order type + Name (no table_number)
+    conn('e_apply_order_type', 'custom_apply_addon', 'msg_ask_order_type'),
     conn('e_order_type_wait', 'msg_ask_order_type', 'wait_order_type'),
     conn('e_wait_cond_order_type', 'wait_order_type', 'cond_order_type'),
     conn('e_type_dine_in', 'cond_order_type', 'action_order_type_dine_in', 'h_dine_in', 'tgt'),
@@ -749,21 +1047,18 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_confirm_wait', 'msg_confirm_order', 'wait_confirm'),
     conn('e_wait_cond_confirm', 'wait_confirm', 'cond_confirm'),
 
-    conn('e_confirm_submit', 'cond_confirm', 'api_submit_order', 'h_confirm_order', 'tgt'),
-    conn('e_confirm_restart', 'cond_confirm', 'msg_menu_list', 'h_restart_order', 'tgt'),
+    // Payment-gated checkout
+    conn('e_confirm_pay', 'cond_confirm', 'custom_prepare_checkout', 'h_confirm_pay', 'tgt'),
+    conn('e_checkout_cta', 'custom_prepare_checkout', 'cta_payment_checkout'),
+    conn('e_confirm_restart', 'cond_confirm', 'custom_load_categories', 'h_restart_order', 'tgt'),
     conn('e_confirm_cancel', 'cond_confirm', 'msg_order_cancelled', 'h_cancel_order', 'tgt'),
-    conn('e_confirm_cancel_def', 'cond_confirm', 'msg_order_cancelled', 'no_match', 'tgt'),
-
-    conn('e_submit_cond', 'api_submit_order', 'cond_submit_result'),
-    conn('e_submit_ok', 'cond_submit_result', 'msg_order_success', 'h_submit_ok', 'tgt'),
-    conn('e_success_tag', 'msg_order_success', 'tag_whatsapp_order'),
-    conn('e_submit_failed', 'cond_submit_result', 'msg_order_failed', 'no_match', 'tgt')
+    conn('e_confirm_cancel_def', 'cond_confirm', 'msg_order_cancelled', 'no_match', 'tgt')
   ];
 
   return {
     name: FIVE_STAR_FLOW_NAME,
     description:
-      'No-AI WhatsApp order booking flow scoped strictly to Five Star Chicken Restaurant (Quick Order, Full Menu CTA, Track Order).',
+      'Dynamic full-menu WhatsApp ordering flow for Five Star Chicken (all categories & items, converted item photos, Chef specials & add-on recommendations, payment-gated web checkout).',
     user_id: userId,
     is_active: true,
     deleted_at: null,
@@ -848,7 +1143,6 @@ export function resolveFiveStarPhone(phoneDocs, args = {}) {
     return docs.filter((p) => String(p.user_id?.email || '').trim().toLowerCase() === emailLower);
   }
 
-  // Prefer the exact Five Star Chicken phone_number_id / number (+91 98864 26278)
   const exactFiveStarMatches = docs.filter((p) => {
     const digits = normalizeDigits(p.display_phone_number);
     return (

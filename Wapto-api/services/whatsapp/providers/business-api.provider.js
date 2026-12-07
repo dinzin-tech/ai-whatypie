@@ -1,5 +1,8 @@
 
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import BaseProvider from './base.provider.js';
 import { WhatsappConnection, Message, Contact, Template } from '../../../models/index.js';
 import {
@@ -634,8 +637,28 @@ export default class BusinessAPIProvider extends BaseProvider {
           messageType: mediaResult.messageType
         });
       } else if (file.url) {
-        console.log('[BusinessAPI] Using media URL instead of buffer:', file.url);
-        fileMediaUrl = this.getPublicMediaUrl(file.url);
+        const cleanRel = String(file.url).replace(/^\/+/, '');
+        let absLocalPath = null;
+        if (file.url.startsWith('/uploads/')) {
+          absLocalPath = path.join(process.cwd(), cleanRel);
+        } else if (file.url.startsWith('/tmp-fivestar-menu/')) {
+          absLocalPath = path.join(os.tmpdir(), 'whatypie-fivestar-menu', path.basename(cleanRel));
+        }
+        if (absLocalPath && fs.existsSync(absLocalPath)) {
+          const localBuffer = fs.readFileSync(absLocalPath);
+          mediaId = await uploadMediaToWhatsApp({
+            phone_number_id,
+            access_token,
+            buffer: localBuffer,
+            mime_type: file.mimetype || 'image/jpeg',
+            filename: path.basename(absLocalPath)
+          });
+          localFilePath = file.url;
+          fileMediaUrl = null;
+        } else {
+          console.log('[BusinessAPI] Using media URL instead of buffer:', file.url);
+          fileMediaUrl = this.getPublicMediaUrl(file.url);
+        }
       }
     }
 

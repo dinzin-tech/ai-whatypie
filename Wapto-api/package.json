@@ -48,6 +48,7 @@
     "qrcode-terminal": "^0.12.0",
     "razorpay": "^2.9.6",
     "read-excel-file": "^7.0.2",
+    "sharp": "^0.33.5",
     "socket.io": "^4.8.3",
     "stripe": "^20.4.1",
     "undici": "^7.22.0",

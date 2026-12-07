@@ -1,4 +1,6 @@
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '12345678901234567890123456789012';
@@ -10,10 +12,10 @@ const { default: BusinessAPIProvider } = await import('../services/whatsapp/prov
 const { default: metaFlowService } = await import('../services/whatsapp/meta-flow.service.js');
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
 const { getAvailableNodeTypes } = await import('../controllers/automation.controller.js');
+const { default: fivestarMenuService } = await import('../services/fivestar-menu.service.js');
 const {
   buildFiveStarOrderFlow,
   FIVE_STAR_FLOW_NAME,
-  FIVE_STAR_COMBOS,
   resolveFiveStarPhone
 } = await import('../scripts/seed-fivestar-order-flow.js');
 const {
@@ -716,9 +718,17 @@ test('Node types registry exposes send_catalog, send_flow, form_submitted, dynam
   assert.ok(aiParams.includes('parse_json'));
 });
 
-test('Five Star No-AI Order Booking flow: schema validation, strict phone scoping, and end-to-end execution', async (t) => {
+test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendations, and payment-gated checkout', async (t) => {
   const restores = [];
-  t.after(() => restores.reverse().forEach(fn => fn()));
+  t.after(() => {
+    fivestarMenuService.clearCache();
+    for (const file of ['9ffwvb.jpg', 'grill_1.jpg', 'snack_11.jpg']) {
+      try {
+        fs.unlinkSync(path.join(process.cwd(), 'uploads', 'fivestar-menu', file));
+      } catch {}
+    }
+    restores.reverse().forEach(fn => fn());
+  });
 
   const fiveStarPhone = {
     _id: '507f1f77bcf86cd799439501',
@@ -751,9 +761,10 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
   const validationErr = flowDoc.validateSync();
   assert.strictEqual(validationErr, undefined, `Schema validation failed: ${validationErr?.message}`);
 
-  // No AI nodes and no table_number anywhere
+  // No AI nodes, no table_number, and no unpaid submit_order anywhere
   assert.strictEqual(flowObj.nodes.some(n => n.type === 'ai_response'), false, 'Flow must contain zero AI nodes');
   assert.strictEqual(JSON.stringify(flowObj).includes('table_number'), false, 'Flow must not contain table_number');
+  assert.strictEqual(JSON.stringify(flowObj).includes('submit_order'), false, 'Flow must not auto-submit unpaid bookings');
 
   // Every wait_for_reply node must have exactly 1 outgoing connection
   for (const node of flowObj.nodes.filter(n => n.type === 'wait_for_reply')) {
@@ -761,7 +772,7 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
     assert.strictEqual(outgoing.length, 1, `wait_for_reply node ${node.id} must have exactly 1 outgoing connection`);
   }
 
-  // Every connection must use UI-compatible handles (tgt for target, src or condition handle for source)
+  // Every connection must use UI-compatible handles
   for (const c of flowObj.connections) {
     assert.strictEqual(c.targetHandle, 'tgt', `Connection ${c.id} targetHandle must be 'tgt'`);
     const srcNode = flowObj.nodes.find(n => n.id === c.source);
@@ -776,7 +787,7 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
     }
   }
 
-  // Trigger condition scoping: matches Five Star phone ID + greeting, rejects other phone ID
+  // Trigger condition scoping
   assert.strictEqual(
     automationEngine.checkMessageTriggerConditions(
       flowObj,
@@ -802,31 +813,66 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
     false
   );
 
-  // Validate Meta WhatsApp button & list character limits
-  for (const node of flowObj.nodes.filter(n => n.type === 'send_message')) {
-    if (node.parameters?.interactive_type === 'button') {
-      assert.ok(node.parameters.button_params.length <= 3, `${node.id} exceeds 3 buttons`);
-      for (const btn of node.parameters.button_params) {
+  // Validate static Meta button limits
+  for (const node of flowObj.nodes.filter(n => n.type === 'send_message' && n.parameters?.interactive_type === 'button')) {
+    assert.ok(node.parameters.button_params.length <= 3, `${node.id} exceeds 3 buttons`);
+    for (const btn of node.parameters.button_params) {
+      if (!btn.title.includes('{{')) {
         assert.ok(btn.title.length <= 20, `Button "${btn.title}" in ${node.id} exceeds 20 chars`);
-      }
-    }
-    if (node.parameters?.interactive_type === 'list') {
-      const items = node.parameters.list_params?.items || [];
-      assert.strictEqual(items.length, FIVE_STAR_COMBOS.length);
-      assert.ok(items.length <= 10, `${node.id} exceeds 10 list rows`);
-      for (const row of items) {
-        assert.ok(row.title.length <= 24, `Row title "${row.title}" exceeds 24 chars`);
-        assert.ok((row.description || '').length <= 72, `Row description "${row.description}" exceeds 72 chars`);
       }
     }
   }
 
-  // 3. Mock DB, fetch, and WhatsApp sender for execution simulation
+  // 3. Mock 11 categories & 25+ items (including 19 in Snack Attack + WebP/JPEG data URIs + bestseller)
+  const sampleJpegBase64 = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+  const sampleWebpBase64 = 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+
+  const mockCategories = [
+    { id: 'ge5rhg', name: 'ADD-ON', slug: 'add-on', sort_order: 0 },
+    { id: 'nlrv16', name: 'Grill Chicken', slug: 'grill-chicken', sort_order: 1 },
+    { id: 'h8xbda', name: 'Value Combos Veg', slug: 'value-combos-veg', sort_order: 2 },
+    { id: 'cat-combos', name: 'Value Combos Non Veg', slug: 'value-combos-non-veg', sort_order: 3 },
+    { id: 'cat-signature', name: 'Signature Range', slug: 'signature-range', sort_order: 4 },
+    { id: 'cat-burgers', name: 'Burgers & Wraps', slug: 'burgers-wraps', sort_order: 5 },
+    { id: 'cat-veggie', name: 'Veggie Surprise', slug: 'veggie-surprise', sort_order: 6 },
+    { id: 'cat-bowls', name: 'Rice Bowls & Sandwiches', slug: 'rice-bowls-sandwiches', sort_order: 7 },
+    { id: 'cat-snacks', name: 'Snack Attack', slug: 'snack-attack', sort_order: 8 },
+    { id: 'cat-desserts', name: 'Desserts & Treats', slug: 'desserts-treats', sort_order: 9 },
+    { id: 'cat-beverages', name: 'Shakes & Coolers', slug: 'beverages', sort_order: 10 }
+  ];
+
+  const mockItems = [
+    { id: '9ffwvb', name: 'Fries & Pepsi', description: 'Regular Fries & Pepsi 250ML', price: 69, category_id: 'ge5rhg', category_name: 'ADD-ON', stock_status: 'in_stock', is_active: true, image: `data:image/jpeg;base64,${sampleJpegBase64}` },
+    { id: 'grill_1', name: 'Peri Peri Grill', description: 'Juicy grilled chicken', price: 249, category_id: 'nlrv16', category_name: 'Grill Chicken', stock_status: 'in_stock', is_active: true, isBestseller: true, image: `data:image/webp;base64,${sampleWebpBase64}` },
+    { id: 'veg_1', name: 'Veg Value Combo', description: 'Veg burger + fries + coke', price: 199, category_id: 'h8xbda', category_name: 'Value Combos Veg', stock_status: 'in_stock', is_active: true, image: '' },
+    { id: 'nv_1', name: 'Beast Feast Combo', description: 'Chicken feast', price: 399, category_id: 'cat-combos', category_name: 'Value Combos Non Veg', stock_status: 'in_stock', is_active: true, image: '' },
+    { id: 'sig_1', name: 'Thai Crispy Wings', description: 'Crispy wings', price: 189, category_id: 'cat-signature', category_name: 'Signature Range', stock_status: 'in_stock', is_active: true, image: '' },
+    { id: 'bur_1', name: 'Crispy Chicken Burger', description: 'Crispy burger', price: 149, category_id: 'cat-burgers', category_name: 'Burgers & Wraps', stock_status: 'in_stock', is_active: true, image: '' },
+    { id: 'vgs_1', name: 'Cheese Pizza', description: 'Cheesy slice', price: 69, category_id: 'cat-veggie', category_name: 'Veggie Surprise', stock_status: 'in_stock', is_active: true, image: '' },
+    { id: 'bwl_1', name: 'Chicken Rice Bowl', description: 'Hearty rice bowl', price: 179, category_id: 'cat-bowls', category_name: 'Rice Bowls & Sandwiches', stock_status: 'in_stock', is_active: true, image: '' },
+    ...Array.from({ length: 19 }, (_, idx) => ({
+      id: `snack_${idx + 1}`,
+      name: `Snack Item #${idx + 1}`,
+      description: `Crispy snack #${idx + 1}`,
+      price: 99 + idx,
+      category_id: 'cat-snacks',
+      category_name: 'Snack Attack',
+      stock_status: 'in_stock',
+      is_active: true,
+      image: idx === 10 ? `data:image/jpeg;base64,${sampleJpegBase64}` : ''
+    })),
+    { id: 'des_1', name: 'Choco Lava Cake', description: 'Warm chocolate cake', price: 89, category_id: 'cat-desserts', category_name: 'Desserts & Treats', stock_status: 'in_stock', is_active: true, image: '' },
+    { id: 'bev_1', name: 'Blue Curacao Cooler', description: 'Chilled cooler', price: 79, category_id: 'cat-beverages', category_name: 'Shakes & Coolers', stock_status: 'in_stock', is_active: true, image: '' }
+  ];
+
   const executionDb = new Map();
   let execSeq = 0;
   const sentMessages = [];
   const fetchCalls = [];
-  let taggedLabel = null;
+
+  // Mock WebP -> JPEG converter so test validates conversion without requiring sharp binary
+  fivestarMenuService.imageConverter = async () => Buffer.from(sampleJpegBase64, 'base64');
+  fivestarMenuService.clearCache();
 
   restores.push(stubMethod(AutomationExecution, 'create', async (doc) => {
     const id = `fs_exec_${++execSeq}`;
@@ -842,13 +888,6 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
   }));
   restores.push(stubMethod(AutomationFlow, 'findByIdAndUpdate', async () => ({})));
   restores.push(stubMethod(WhatsappPhoneNumber, 'findById', () => makeQueryMock(null)));
-  restores.push(stubMethod(Tag, 'findOne', () => makeQueryMock(null)));
-  restores.push(stubMethod(Tag, 'create', async (doc) => {
-    taggedLabel = doc.label;
-    return { _id: 'tag_wa_order', ...doc };
-  }));
-  restores.push(stubMethod(Contact, 'findByIdAndUpdate', async () => ({})));
-  restores.push(stubMethod(ContactTag, 'findOneAndUpdate', async () => ({})));
   restores.push(stubMethod(unifiedWhatsAppService, 'sendMessage', async (userId, params) => {
     sentMessages.push(params);
     return { provider: 'business_api', messageId: `msg_${sentMessages.length}` };
@@ -859,28 +898,21 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
       return {
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({
+        json: async () => ({
+          ok: true,
           store_open: true,
           status_text: 'Open Now',
-          message: 'Serving fresh combos'
-        })
-      };
-    }
-    if (url.includes('action=submit_order')) {
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify({
-          ok: true,
-          order_number: 'FS-1042',
-          bill_url: 'https://fivestarnelamangala.in/bill/FS-1042'
-        })
+          message: 'Kitchen Active',
+          categories: mockCategories,
+          items: mockItems
+        }),
+        text: async () => '{}'
       };
     }
     throw new Error(`Unexpected fetch URL: ${url}`);
   }));
 
-  // 3a. Non-Five-Star phone ID must be rejected by filter_fivestar_phone
+  // 3a. Non-Five-Star phone blocked
   const nonFiveStarRes = await automationEngine.executeFlow(flowObj, {
     event_type: 'message_received',
     message: 'Hi',
@@ -890,10 +922,10 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
     whatsappPhoneNumberId: otherPhone._id
   });
   assert.strictEqual(nonFiveStarRes.success, true);
-  assert.strictEqual(fetchCalls.length, 0, 'Non-Five-Star phone must be blocked before calling POS API');
-  assert.strictEqual(sentMessages.length, 0, 'Non-Five-Star phone must not send any messages');
+  assert.strictEqual(fetchCalls.length, 0);
+  assert.strictEqual(sentMessages.length, 0);
 
-  // 3b. Happy-path Five Star order booking: Hi -> Quick Order -> Beast Feast -> 2 -> Takeaway -> Charan -> Confirm Order
+  // 3b. Full dynamic flow: Hi -> Browse Full Menu -> Page 2 categories -> Snack Attack (19 items) -> Page 2 item (with photo!) -> Qty 2 -> Add-On (Fries & Pepsi) -> Dine-In -> Name -> Proceed to Pay
   const startRes = await automationEngine.executeFlow(flowObj, {
     event_type: 'message_received',
     message: 'Hi',
@@ -906,16 +938,86 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
   let activeExec = executionDb.get('fs_exec_2');
   assert.strictEqual(activeExec.waiting_for_node_id, 'wait_mode');
 
-  const steps = [
-    { message: 'Quick Order', interactive_id: 'mode_quick', expectedWait: 'wait_item' },
-    { message: 'Beast Feast Combo', interactive_id: 'combo-beast-feast', expectedWait: 'wait_qty' },
-    { message: '2', interactive_id: 'qty_2', expectedWait: 'wait_order_type' },
-    { message: 'Takeaway', interactive_id: 'type_takeaway', expectedWait: 'wait_name' },
-    { message: 'Charan', interactive_id: null, expectedWait: 'wait_confirm' },
-    { message: 'Confirm Order', interactive_id: 'confirm_order', expectedWait: null }
-  ];
+  // Tap Browse Full Menu -> sees Page 1 of categories (with More Categories)
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: 'Browse Full Menu', interactive_id: 'mode_menu' },
+    { messageContext: { text: { body: 'Browse Full Menu' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_cat');
+  const catPage1 = sentMessages[sentMessages.length - 1].listParams;
+  assert.ok(catPage1.items.some(r => r.id === 'cat_recs'), 'Category page 1 includes Chef Specials');
+  assert.ok(catPage1.items.some(r => r.id === 'cat_page_next'), 'Category page 1 includes More Categories pagination');
 
-  for (const step of steps) {
+  // Tap More Categories -> sees Snack Attack, Desserts, Shakes & Coolers
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: 'More Categories', interactive_id: 'cat_page_next' },
+    { messageContext: { text: { body: 'More Categories' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_cat');
+  const catPage2 = sentMessages[sentMessages.length - 1].listParams;
+  assert.ok(catPage2.items.some(r => r.id === 'cat_cat-snacks'), 'Category page 2 exposes Snack Attack');
+
+  // Select Snack Attack (19 items) -> Paginate Next Items -> Select snack_11 (₹109, has photo)
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: 'Snack Attack', interactive_id: 'cat_cat-snacks' },
+    { messageContext: { text: { body: 'Snack Attack' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_item');
+
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: 'Next Items', interactive_id: 'item_page_next' },
+    { messageContext: { text: { body: 'Next Items' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_item');
+  const snackPage2 = sentMessages[sentMessages.length - 1].listParams;
+  assert.ok(snackPage2.items.some(r => r.id === 'snack_11'), 'Snack Attack page 2 exposes snack_11');
+
+  // Select snack_11 -> should send item photo + ask qty
+  const msgCountBeforeItem = sentMessages.length;
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: 'Snack Item #11 ₹109', interactive_id: 'snack_11' },
+    { messageContext: { text: { body: 'Snack Item #11 ₹109' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_qty');
+  const itemSentSlice = sentMessages.slice(msgCountBeforeItem);
+  assert.ok(itemSentSlice.some(m => m.messageType === 'image' && m.mediaUrl.endsWith('.jpg')), 'Selected item photo must be sent');
+
+  // Qty 2 -> should send Add-On recommendation (Fries & Pepsi ₹69) with photo
+  const msgCountBeforeQty = sentMessages.length;
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: '2', interactive_id: 'qty_2' },
+    { messageContext: { text: { body: '2' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_addon');
+  const addonSlice = sentMessages.slice(msgCountBeforeQty);
+  assert.ok(addonSlice.some(m => m.messageType === 'image'), 'Add-on photo must be sent');
+  assert.ok(addonSlice.some(m => m.interactiveType === 'button' && m.buttonParams.some(b => b.id === 'addon_add' && b.title === 'Add (+₹69)')));
+
+  // Accept add-on -> Ask Order Type -> Dine-In -> Name -> Proceed to Pay
+  for (const step of [
+    { message: 'Add (+₹69)', interactive_id: 'addon_add', expectedWait: 'wait_order_type' },
+    { message: 'Dine-In', interactive_id: 'type_dine_in', expectedWait: 'wait_name' },
+    { message: 'Charan Gowda', interactive_id: null, expectedWait: 'wait_confirm' },
+    { message: 'Proceed to Pay', interactive_id: 'confirm_pay', expectedWait: null }
+  ]) {
     await automationEngine.resumeExecution(
       flowObj,
       activeExec,
@@ -931,63 +1033,42 @@ test('Five Star No-AI Order Booking flow: schema validation, strict phone scopin
     }
   }
 
-  const submitCall = fetchCalls.find(c => c.url.includes('action=submit_order'));
-  assert.ok(submitCall, 'submit_order API must be called');
-  const submittedBody = JSON.parse(submitCall.init.body);
+  // Total = 109 * 2 + 69 = 287
+  assert.strictEqual(activeExec.output_data.order_total, '287');
+  // Verify NO unpaid submit_order was called
+  assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Unpaid submit_order must never be called');
 
-  assert.strictEqual(Object.prototype.hasOwnProperty.call(submittedBody, 'table_number'), false, 'table_number must be omitted');
-  assert.strictEqual(submittedBody.customer_name, 'Charan');
-  assert.strictEqual(submittedBody.customer_phone, '919876543210');
-  assert.strictEqual(submittedBody.order_type, 'takeaway');
-  assert.strictEqual(submittedBody.payment_status, 'unpaid');
-  assert.strictEqual(submittedBody.payment_method, 'cash');
-  assert.deepStrictEqual(submittedBody.items, [
-    {
-      id: 'combo-beast-feast',
-      name: 'Beast Feast Combo',
-      price: '399',
-      quantity: '2'
-    }
-  ]);
+  // Verify final checkout CTA points to https://fivestarnelamangala.in/order with URL-encoded params
+  const checkoutMsg = sentMessages[sentMessages.length - 1];
+  assert.strictEqual(checkoutMsg.interactiveType, 'cta_url');
+  assert.strictEqual(checkoutMsg.buttonParams.display_text, 'Pay ₹287 Now');
+  assert.ok(checkoutMsg.buttonParams.url.startsWith('https://fivestarnelamangala.in/order?'));
+  assert.ok(checkoutMsg.buttonParams.url.includes('name=Charan+Gowda'));
+  assert.ok(checkoutMsg.buttonParams.url.includes('item_id=snack_11'));
+  assert.ok(checkoutMsg.buttonParams.url.includes('addon_id=9ffwvb'));
+  assert.ok(checkoutMsg.buttonParams.url.includes('order_type=dine-in'));
 
-  const finalMsg = sentMessages[sentMessages.length - 1];
-  assert.ok(finalMsg.messageText.includes('Token #:'), 'Confirmation must include Token #:');
-  assert.ok(finalMsg.messageText.includes('FS-1042'));
-  assert.ok(finalMsg.messageText.includes('Live Bill:'), 'Confirmation must include Live Bill:');
-  assert.strictEqual(taggedLabel, 'WhatsApp Order');
-
-  // 3c. Verify Dine-In branch sets order_type = "dine-in" without asking table_number
+  // 3c. Verify Chef's Specials mode sends WebP-converted photo + list
+  const msgCountBeforeRecs = sentMessages.length;
   await automationEngine.executeFlow(flowObj, {
     event_type: 'message_received',
-    message: 'order',
-    senderNumber: '919876543211',
+    message: 'menu',
+    senderNumber: '919876543212',
     userId: fiveStarPhone.user_id._id,
-    contactId: 'contact_fs_2',
+    contactId: 'contact_fs_3',
     whatsappPhoneNumberId: fiveStarPhone._id
   });
-  let dineExec = executionDb.get('fs_exec_3');
-  for (const step of [
-    { message: 'Quick Order', interactive_id: 'mode_quick' },
-    { message: 'Pop Star Combo', interactive_id: 'combo-pop-star' },
-    { message: '1', interactive_id: 'qty_1' },
-    { message: 'Dine-In', interactive_id: 'type_dine_in' },
-    { message: 'Priya', interactive_id: null },
-    { message: 'Confirm Order', interactive_id: 'confirm_order' }
-  ]) {
-    await automationEngine.resumeExecution(
-      flowObj,
-      dineExec,
-      { message: step.message, interactive_id: step.interactive_id },
-      { messageContext: { text: { body: step.message } } }
-    );
-    dineExec = executionDb.get('fs_exec_3');
-  }
-  assert.strictEqual(dineExec.status, 'success');
-  const dineSubmitCall = fetchCalls.filter(c => c.url.includes('action=submit_order'))[1];
-  const dineBody = JSON.parse(dineSubmitCall.init.body);
-  assert.strictEqual(dineBody.order_type, 'dine-in');
-  assert.strictEqual(Object.prototype.hasOwnProperty.call(dineBody, 'table_number'), false);
-  assert.deepStrictEqual(dineBody.items, [
-    { id: 'combo-pop-star', name: 'Pop Star Combo', price: '249', quantity: '1' }
-  ]);
+  let recsExec = executionDb.get('fs_exec_3');
+  await automationEngine.resumeExecution(
+    flowObj,
+    recsExec,
+    { message: "Chef's Specials", interactive_id: 'mode_recs' },
+    { messageContext: { text: { body: "Chef's Specials" } } }
+  );
+  recsExec = executionDb.get('fs_exec_3');
+  assert.strictEqual(recsExec.waiting_for_node_id, 'wait_item');
+  const recsSlice = sentMessages.slice(msgCountBeforeRecs);
+  assert.ok(recsSlice.some(m => m.messageType === 'image' && m.mediaUrl.includes('grill_1.jpg')), 'Chef Specials must convert and send WebP->JPEG photo');
+  const recsList = recsSlice.find(m => m.interactiveType === 'list').listParams;
+  assert.ok(recsList.items.some(r => r.id === 'grill_1'), 'Chef Specials list must prioritize bestseller grill_1');
 });

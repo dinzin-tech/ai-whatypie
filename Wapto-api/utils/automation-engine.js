@@ -4,6 +4,7 @@ import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.servic
 import { getSheetsClient, getCalendarClient, handleGoogleApiError } from './google-api-helper.js';
 import { PROVIDER_TYPES } from '../services/whatsapp/unified-whatsapp.service.js';
 import appointmentService from '../services/appointment.service.js';
+import fivestarMenuService from '../services/fivestar-menu.service.js';
 import automationCache from './automation-cache.js';
 import { callAIModel } from './ai-utils.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -1294,13 +1295,16 @@ class AutomationEngine {
       }
       console.log("media_url" , media_url)
       if (media_url) {
-        messageParams.mediaUrl = media_url;
-        messageParams.file = {
-          originalname: 'media',
-          mimetype: this.getMimeTypeFromUrl(media_url),
-          buffer: null,
-          url: media_url
-        };
+        const resolvedMediaUrl = this.processTemplateString(media_url, inputData);
+        if (resolvedMediaUrl && !String(resolvedMediaUrl).includes('{{')) {
+          messageParams.mediaUrl = resolvedMediaUrl;
+          messageParams.file = {
+            originalname: 'media',
+            mimetype: this.getMimeTypeFromUrl(resolvedMediaUrl),
+            buffer: null,
+            url: resolvedMediaUrl
+          };
+        }
       }
 
       if (interactive_type) {
@@ -2098,6 +2102,140 @@ class AutomationEngine {
       };
     }
 
+    if (custom_logic === 'fivestar_check_store') {
+      const snapshot = await fivestarMenuService.getMenuSnapshot(Boolean(parameters?.force_refresh));
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          is_store_open: snapshot.store_open,
+          store_status_text: snapshot.status_text,
+          store_status_message: snapshot.message,
+          total_categories: snapshot.categories.length,
+          total_items: snapshot.items.length
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_load_categories') {
+      const snapshot = await fivestarMenuService.getMenuSnapshot();
+      let page = Number(inputData.cat_page) || 0;
+      if (parameters?.page_action === 'next') page += 1;
+      else if (parameters?.page_action === 'prev') page = Math.max(0, page - 1);
+      else if (parameters?.reset) page = 0;
+
+      const pagePayload = fivestarMenuService.buildCategoryListPage(snapshot, page);
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          ...pagePayload,
+          item_page: 0
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_load_recommendations') {
+      const snapshot = await fivestarMenuService.getMenuSnapshot();
+      const recsPayload = await fivestarMenuService.buildRecommendationsPayload(snapshot);
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          ...recsPayload
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_load_category_items') {
+      const snapshot = await fivestarMenuService.getMenuSnapshot();
+      const catId = parameters?.page_action
+        ? inputData.selected_category_id
+        : (inputData.selected_category_id || inputData.selected_category);
+
+      let page = Number(inputData.item_page) || 0;
+      if (parameters?.page_action === 'next') page += 1;
+      else if (parameters?.page_action === 'prev') page = Math.max(0, page - 1);
+      else page = 0;
+
+      const itemsPayload = await fivestarMenuService.buildCategoryItemsPage(snapshot, catId, page);
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          ...itemsPayload
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_resolve_item') {
+      const snapshot = await fivestarMenuService.getMenuSnapshot();
+      const candidateId = inputData.selected_item_id || inputData.selected_item;
+      const resolved = await fivestarMenuService.resolveSelectedItem(snapshot, candidateId);
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          ...resolved
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_load_addon') {
+      const snapshot = await fivestarMenuService.getMenuSnapshot();
+      const addonPayload = await fivestarMenuService.pickAddonSuggestion(snapshot, inputData.selected_item_id);
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          ...addonPayload
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_apply_addon') {
+      const rawQty = String(inputData.item_qty || '1').replace(/[^\d]/g, '');
+      const parsedQty = Math.max(1, parseInt(rawQty, 10) || 1);
+      const unitPrice = Number(inputData.item_price) || 0;
+      const addonAdded = inputData.addon_choice_id === 'addon_add' && Number(inputData.addon_price) > 0;
+      const addonPrice = addonAdded ? Number(inputData.addon_price) : 0;
+      const orderTotal = unitPrice * parsedQty + addonPrice;
+
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          item_qty: String(parsedQty),
+          addon_applied: addonAdded,
+          applied_addon_id: addonAdded ? String(inputData.addon_id || '') : '',
+          addon_summary_line: addonAdded
+            ? `\n• *Add-On:* ${inputData.addon_name} (₹${addonPrice})`
+            : '',
+          order_total: String(orderTotal)
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_prepare_checkout') {
+      const params = new URLSearchParams({
+        source: 'whatsapp',
+        phone: String(inputData.senderNumber || ''),
+        name: String(inputData.customer_name || ''),
+        order_type: String(inputData.order_type || 'takeaway'),
+        item_id: String(inputData.selected_item_id || ''),
+        qty: String(inputData.item_qty || '1'),
+        ...(inputData.applied_addon_id ? { addon_id: String(inputData.applied_addon_id) } : {})
+      });
+      const checkoutUrl = `https://fivestarnelamangala.in/order?${params.toString()}`;
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          checkout_url: checkoutUrl
+        }
+      };
+    }
+
     return {
       success: true,
       output: { ...inputData, custom_executed: true }
@@ -2401,6 +2539,7 @@ class AutomationEngine {
 
     const processedRecipient = this.processTemplateString(recipient, inputData);
     const processedText = this.processTemplateString(text, inputData);
+    const processedButtonText = this.processTemplateString(button_text, inputData);
     const processedUrl = this.processTemplateString(url, inputData);
 
     try {
@@ -2411,7 +2550,7 @@ class AutomationEngine {
         messageType: 'interactive',
         interactiveType: 'cta_url',
         buttonParams: {
-          display_text: button_text,
+          display_text: processedButtonText,
           url: processedUrl
         }
       });
