@@ -51,6 +51,7 @@ const {
   renderFiveStarOrderMenuPage,
   renderFiveStarOrderMenuByCode,
   trackFiveStarOrder,
+  serveFiveStarMenuMedia,
   createFiveStarOrderSession
 } = await import('../controllers/fivestar-checkout.controller.js');
 
@@ -1147,6 +1148,37 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.ok(shortRouteRes.out.body.includes('Peri Peri Grill'));
   assert.ok(shortRouteRes.out.body.includes('919876543210'));
   assert.ok(shortRouteRes.out.body.includes('"name":"Fries & Pepsi"'));
+  assert.ok(shortRouteRes.out.body.includes('/api/fivestar/media/'));
+
+  // Verify custom registered Razorpay domain override (FIVESTAR_ORDER_BASE_URL)
+  const prevOrderBase = process.env.FIVESTAR_ORDER_BASE_URL;
+  process.env.FIVESTAR_ORDER_BASE_URL = 'https://fivestarnelamangala.in';
+  await sendTurn('919876543299', 'Hi');
+  const customDomainMsg = sentMessages[sentMessages.length - 1];
+  assert.ok(customDomainMsg.buttonParams.url.startsWith('https://fivestarnelamangala.in/api/fivestar/m/'));
+  if (prevOrderBase === undefined) delete process.env.FIVESTAR_ORDER_BASE_URL;
+  else process.env.FIVESTAR_ORDER_BASE_URL = prevOrderBase;
+
+  // Verify /api/fivestar/media/:file serves local cached image and rejects traversal
+  const mediaOkRes = {
+    out: { statusCode: 200, headers: {}, sentFile: null, body: null },
+    setHeader(k, v) { this.out.headers[k] = v; },
+    status(c) { this.out.statusCode = c; return this; },
+    type(t) { this.out.headers.type = t; return this; },
+    sendFile(p) { this.out.sentFile = p; return this; },
+    send(b) { this.out.body = b; return this; }
+  };
+  await serveFiveStarMenuMedia({ params: { file: 'grill_1.jpg' } }, mediaOkRes);
+  assert.strictEqual(mediaOkRes.out.statusCode, 200);
+  assert.ok(String(mediaOkRes.out.sentFile || '').endsWith('grill_1.jpg'));
+
+  const mediaBadRes = {
+    out: { statusCode: 200, body: null },
+    status(c) { this.out.statusCode = c; return this; },
+    send(b) { this.out.body = b; return this; }
+  };
+  await serveFiveStarMenuMedia({ params: { file: '../secret.env' } }, mediaBadRes);
+  assert.strictEqual(mediaBadRes.out.statusCode, 404);
 
   // 3b-ii. Verify hosted checkout page + visual menu order route & payment gate
   const checkoutToken = checkoutMsg.buttonParams.url.split('/').pop();

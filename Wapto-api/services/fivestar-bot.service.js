@@ -167,7 +167,7 @@ class FiveStarBotService {
     await this.saveSession(session);
 
     const deals = await fivestarMenuService.buildCravingDealsPayload(snapshot, { prefixed: true });
-    const baseUrl = fivestarMenuService.getPublicBaseUrl();
+    const baseUrl = fivestarMenuService.getPublicOrderBaseUrl();
     const shortVisualUrl = baseUrl && session.short_code
       ? `${baseUrl}/api/fivestar/m/${session.short_code}`
       : (baseUrl ? `${baseUrl}/api/fivestar/order` : 'https://fivestarnelamangala.in/order');
@@ -501,7 +501,7 @@ class FiveStarBotService {
       status: 'pending_payment'
     });
 
-    const baseRoot = fivestarMenuService.getPublicBaseUrl();
+    const baseRoot = fivestarMenuService.getPublicOrderBaseUrl();
     const checkoutUrl = baseRoot
       ? `${baseRoot}/api/fivestar/checkout/${token}`
       : `https://fivestarnelamangala.in/order?type=${encodeURIComponent(orderType)}`;

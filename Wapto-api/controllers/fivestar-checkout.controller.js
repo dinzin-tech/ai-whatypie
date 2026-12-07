@@ -87,10 +87,10 @@ export async function renderFiveStarCheckoutPage(req, res) {
     const itemsHtml = items
       .map((item) => {
         const lineTotal = (Number(item.price) || 0) * (Number(item.quantity) || 1);
-        const imgHtml =
-          item.image_url && item.image_url.startsWith('/uploads/')
-            ? `<img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" style="width:52px;height:52px;object-fit:cover;border-radius:8px;border:1px solid #3a3123;flex-shrink:0;" />`
-            : `<div style="width:52px;height:52px;border-radius:8px;background:#241f18;border:1px solid #3a3123;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">🍗</div>`;
+        const mediaSrc = fivestarMenuService.toProxyMediaUrl(item.image_url);
+        const imgHtml = mediaSrc
+          ? `<img src="${escapeHtml(mediaSrc)}" alt="${escapeHtml(item.name)}" style="width:52px;height:52px;object-fit:cover;border-radius:8px;border:1px solid #3a3123;flex-shrink:0;" />`
+          : `<div style="width:52px;height:52px;border-radius:8px;background:#241f18;border:1px solid #3a3123;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;">🍗</div>`;
         return `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #2a241b;">
             <div style="display:flex;align-items:center;gap:12px;min-width:0;">
@@ -539,7 +539,6 @@ export async function renderFiveStarOrderMenuPage(req, res, overrides = {}) {
     const phoneId = String(overrides.p ?? req.query?.p ?? '').trim();
     const customerPhone = String(overrides.c ?? req.query?.c ?? '').trim();
 
-    const isWebImg = (val) => Boolean(val && (val.startsWith('/uploads/') || /^https?:\/\//i.test(val)));
     const itemsPayload = await Promise.all(
       (snapshot.items || []).map(async (it) => {
         const imgUrl = await fivestarMenuService.resolveItemImageUrl(it);
@@ -552,7 +551,7 @@ export async function renderFiveStarOrderMenuPage(req, res, overrides = {}) {
           category_name: it.category_name,
           isBestseller: recsIds.has(it.id),
           isVeg: Boolean(it.isVeg),
-          image: isWebImg(imgUrl) ? imgUrl : ''
+          image: fivestarMenuService.toProxyMediaUrl(imgUrl)
         };
       })
     );
@@ -572,7 +571,7 @@ export async function renderFiveStarOrderMenuPage(req, res, overrides = {}) {
             id: addonPayload.addon_id,
             name: addonPayload.addon_name,
             price: Number(addonPayload.addon_price) || 0,
-            image: isWebImg(addonPayload.addon_image_url) ? addonPayload.addon_image_url : ''
+            image: fivestarMenuService.toProxyMediaUrl(addonPayload.addon_image_url)
           }
         : null
     };
@@ -883,6 +882,34 @@ export async function trackFiveStarOrder(req, res) {
     });
   } catch (error) {
     return res.status(500).json({ ok: false, error: error.message || 'Unable to check order status.' });
+  }
+}
+
+export async function serveFiveStarMenuMedia(req, res) {
+  try {
+    const fileName = String(req.params.file || '').trim();
+    let found = fivestarMenuService.getLocalCachedImagePath(fileName);
+
+    if (!found && /^[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp)$/i.test(fileName)) {
+      const stem = fileName.replace(/\.(?:jpg|jpeg|png|webp)$/i, '');
+      const snapshot = await fivestarMenuService.getMenuSnapshot().catch(() => null);
+      const matched = (snapshot?.items || []).find(
+        (it) => String(it.id || '').replace(/[^a-zA-Z0-9_-]/g, '_') === stem
+      );
+      if (matched) {
+        await fivestarMenuService.resolveItemImageUrl(matched);
+        found = fivestarMenuService.getLocalCachedImagePath(fileName);
+      }
+    }
+
+    if (!found) {
+      return res.status(404).send('Not found');
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.status(200).type(found.contentType).sendFile(found.absPath);
+  } catch (error) {
+    console.error('[FiveStarMedia] serve error:', error);
+    return res.status(500).send('Unable to serve media.');
   }
 }
 

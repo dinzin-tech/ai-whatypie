@@ -640,6 +640,54 @@ class FiveStarMenuService {
     return /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(baseRoot) ? baseRoot : '';
   }
 
+  getPublicOrderBaseUrl() {
+    const rawCustom = String(
+      process.env.FIVESTAR_ORDER_BASE_URL ||
+        process.env.FIVESTAR_PUBLIC_BASE_URL ||
+        ''
+    ).trim().replace(/\/+$/, '');
+    const customRoot = rawCustom.endsWith('/api') ? rawCustom.slice(0, -4) : rawCustom;
+    if (/^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(customRoot)) {
+      return customRoot;
+    }
+    return this.getPublicBaseUrl();
+  }
+
+  toProxyMediaUrl(imgUrl) {
+    const val = String(imgUrl || '').trim();
+    if (!val) return '';
+    if (/^https?:\/\//i.test(val)) return val;
+    if (val.startsWith('/uploads/fivestar-menu/') || val.startsWith('/tmp-fivestar-menu/')) {
+      return `/api/fivestar/media/${path.basename(val)}`;
+    }
+    return '';
+  }
+
+  getLocalCachedImagePath(fileName) {
+    const safeName = path.basename(String(fileName || '').trim());
+    if (!/^[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp)$/i.test(safeName)) {
+      return null;
+    }
+    const contentType = safeName.toLowerCase().endsWith('.png')
+      ? 'image/png'
+      : safeName.toLowerCase().endsWith('.webp')
+        ? 'image/webp'
+        : 'image/jpeg';
+    for (const dir of [MENU_MEDIA_DIR, FALLBACK_MEDIA_DIR]) {
+      const absPath = path.join(dir, safeName);
+      if (fs.existsSync(absPath)) {
+        try {
+          if (fs.statSync(absPath).size > 0) {
+            return { absPath, contentType };
+          }
+        } catch {
+          // try next dir
+        }
+      }
+    }
+    return null;
+  }
+
   mergeCartItems(existingCart = [], primaryItem = null, addonItem = null) {
     const merged = this.normalizeCartItems(existingCart);
     const additions = [];
