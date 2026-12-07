@@ -35,6 +35,23 @@ function resolveBillHref(billUrl, orderNumber) {
   return `${FIVESTAR_PUBLIC_BASE}/order`;
 }
 
+async function resolveWhatsAppChatUrl(session) {
+  let digits = '';
+  try {
+    const phoneId = session?.whatsapp_phone_id;
+    const phoneDoc = phoneId
+      ? await WhatsappPhoneNumber.findById(phoneId).select('display_phone_number').lean()
+      : await WhatsappPhoneNumber.findOne({ phone_number_id: '1415694178296038', deleted_at: null })
+          .select('display_phone_number')
+          .lean();
+    digits = String(phoneDoc?.display_phone_number || '').replace(/\D/g, '');
+  } catch {
+    digits = '';
+  }
+  if (!digits) digits = '919886426278';
+  return `https://wa.me/${digits}`;
+}
+
 async function getRazorpayConfigForSession(session, snapshot) {
   const gw = await PaymentGatewayConfig.findOne({
     user_id: session.user_id,
@@ -107,13 +124,19 @@ export async function renderFiveStarCheckoutPage(req, res) {
 
     const isPaid = session.status === 'paid';
     const billHref = resolveBillHref(session.pos_bill_url, session.pos_order_number);
+    const whatsappHref = isPaid ? await resolveWhatsAppChatUrl(session) : '';
+    const autoReturnWa = isPaid && String(req.query?.paid || '') === '1';
     const totalCount = items.reduce((acc, it) => acc + (Number(it.quantity) || 1), 0);
 
     const actionArea = isPaid
       ? `<div style="background:#0f291e;border:1px solid #1f6f4a;border-radius:12px;padding:16px;text-align:center;margin-top:20px;">
           <div style="font-size:18px;font-weight:700;color:#4ade80;">Payment Completed &amp; Order Confirmed</div>
           <div style="margin-top:6px;color:#d1fae5;font-size:14px;">Order #: <b>${escapeHtml(session.pos_order_number || 'Confirmed')}</b></div>
-          <a href="${escapeHtml(billHref)}" style="display:inline-block;margin-top:14px;background:#eab308;color:#111;font-weight:700;padding:12px 20px;border-radius:10px;text-decoration:none;">View Live Order / Bill</a>
+          ${autoReturnWa ? '<div id="waRedirectNote" style="margin-top:8px;color:#a7f3d0;font-size:13px;">Returning to WhatsApp chat automatically...</div>' : ''}
+          <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:14px;">
+            <a href="${escapeHtml(whatsappHref)}" style="display:inline-block;background:#22c55e;color:#052e16;font-weight:800;padding:12px 18px;border-radius:10px;text-decoration:none;">💬 Return to WhatsApp</a>
+            <a href="${escapeHtml(billHref)}" style="display:inline-block;background:#eab308;color:#111;font-weight:700;padding:12px 18px;border-radius:10px;text-decoration:none;">View Live Order / Bill</a>
+          </div>
         </div>`
       : !storeOpen
         ? `<div style="background:#2d1515;border:1px solid #7f1d1d;border-radius:12px;padding:16px;text-align:center;margin-top:20px;color:#fecaca;">
@@ -162,6 +185,11 @@ export async function renderFiveStarCheckoutPage(req, res) {
 
   <script>
     const CHECKOUT_TOKEN = ${JSON.stringify(token)};
+    const AUTO_RETURN_WA = ${JSON.stringify(Boolean(autoReturnWa))};
+    const WHATSAPP_URL = ${JSON.stringify(whatsappHref)};
+    if (AUTO_RETURN_WA && WHATSAPP_URL) {
+      setTimeout(function () { window.location.href = WHATSAPP_URL; }, 1600);
+    }
     async function startCheckout() {
       const btn = document.getElementById('payBtn');
       const status = document.getElementById('statusMsg');
@@ -222,7 +250,7 @@ export async function renderFiveStarCheckoutPage(req, res) {
               if (!completeRes.ok || !completeData.ok) {
                 throw new Error(completeData.error || 'Failed to record paid order');
               }
-              window.location.reload();
+              window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(CHECKOUT_TOKEN) + '?paid=1';
             } catch (err) {
               btn.disabled = false;
               btn.textContent = 'Retry Order Confirmation';
@@ -497,10 +525,12 @@ export async function completeFiveStarCheckoutPayment(req, res) {
         });
     }
 
+    const whatsappUrl = await resolveWhatsAppChatUrl(session);
     return res.json({
       ok: true,
       order_number: orderNumber,
-      bill_url: billUrl
+      bill_url: billUrl,
+      whatsapp_url: whatsappUrl
     });
   } catch (error) {
     console.error('[FiveStarCheckout] complete error:', error);
@@ -803,7 +833,7 @@ export async function renderFiveStarOrderMenuPage(req, res, overrides = {}) {
               });
               const completeData = await completeRes.json();
               if (!completeRes.ok || !completeData.ok) throw new Error(completeData.error || 'Failed to record paid order');
-              window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(data.token);
+              window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(data.token) + '?paid=1';
             } catch (err) {
               errEl.textContent = err.message || 'Order confirmation error';
               btn.disabled = false;

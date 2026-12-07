@@ -1254,7 +1254,15 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
   assert.strictEqual(okCompleteRes.out.statusCode, 200);
   assert.strictEqual(okCompleteRes.out.body.ok, true);
   assert.strictEqual(okCompleteRes.out.body.order_number, 'ORD-555');
+  assert.strictEqual(okCompleteRes.out.body.whatsapp_url, 'https://wa.me/919886426278');
   assert.strictEqual(fetchCalls.filter(c => c.url.includes('submit_order')).length, 1);
+
+  const paidPageRes = makeMockRes();
+  await renderFiveStarCheckoutPage({ params: { token: checkoutToken }, query: { paid: '1' } }, paidPageRes);
+  assert.strictEqual(paidPageRes.out.statusCode, 200);
+  assert.ok(paidPageRes.out.body.includes('https://wa.me/919886426278'));
+  assert.ok(paidPageRes.out.body.includes('Return to WhatsApp'));
+  assert.ok(visualMenuRes.out.body.includes('?paid=1'));
 
   // 3c. Out-of-order / ended-flow Chef's Specials + resilience when optional photo fails
   const msgCountBeforeRecs = sentMessages.length;
