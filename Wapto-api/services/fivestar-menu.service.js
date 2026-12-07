@@ -307,7 +307,7 @@ class FiveStarMenuService {
     return picked;
   }
 
-  buildCategoryListPage(snapshot, page = 0) {
+  buildCategoryListPage(snapshot, page = 0, { prefixed = false } = {}) {
     const categories = snapshot?.categories || [];
     const pageSize = 8; // Leaves room for Specials + Next/Prev inside Meta's 10-row limit
     const totalPages = Math.max(1, Math.ceil(categories.length / pageSize));
@@ -317,12 +317,12 @@ class FiveStarMenuService {
 
     const rows = [
       {
-        id: 'cat_recs',
+        id: prefixed ? 'fs:recs' : 'cat_recs',
         title: truncateText("⭐ Chef's Specials", 24),
         description: truncateText('Recommended combos & customer favorites', 72)
       },
       ...slice.map((c) => ({
-        id: `cat_${c.id}`,
+        id: prefixed ? `fs:cat:${c.id}:0` : `cat_${c.id}`,
         title: truncateText(c.name, 24),
         description: truncateText(
           `${c.item_count} item${c.item_count === 1 ? '' : 's'}${c.description ? ` • ${c.description}` : ''}`,
@@ -333,15 +333,15 @@ class FiveStarMenuService {
 
     if (safePage < totalPages - 1 && rows.length < 10) {
       rows.push({
-        id: 'cat_page_next',
+        id: prefixed ? `fs:cpage:${safePage + 1}` : 'cat_page_next',
         title: 'More Categories ➡️',
         description: truncateText(`View categories ${start + slice.length + 1}–${categories.length}`, 72)
       });
     } else if (safePage > 0 && rows.length < 10) {
       rows.push({
-        id: 'cat_page_prev',
+        id: prefixed ? `fs:cpage:${safePage - 1}` : 'cat_page_prev',
         title: '⬅️ Prev Categories',
-        description: 'Return to first page of categories'
+        description: 'Return to previous page of categories'
       });
     }
 
@@ -352,7 +352,7 @@ class FiveStarMenuService {
     };
   }
 
-  async buildRecommendationsPayload(snapshot) {
+  async buildRecommendationsPayload(snapshot, { prefixed = false } = {}) {
     const recs = this.getRecommendedItems(snapshot, 8);
     let previewImage = '';
     let previewCaption = '⭐ *Chef\'s Recommendations — Five Star Chicken*';
@@ -367,7 +367,7 @@ class FiveStarMenuService {
     }
 
     const rows = recs.map((item) => ({
-      id: item.id,
+      id: prefixed ? `fs:item:${item.id}` : item.id,
       title: formatPriceRowTitle(item.name, item.price, 24),
       description: truncateText(
         `₹${item.price} • ${item.category_name}${item.description ? ` — ${item.description}` : ''}`,
@@ -377,7 +377,7 @@ class FiveStarMenuService {
 
     if (rows.length < 10) {
       rows.push({
-        id: 'back_to_categories',
+        id: prefixed ? 'fs:menu:0' : 'back_to_categories',
         title: '📂 Browse All Menu',
         description: truncateText(`Explore all ${snapshot.categories.length} categories (${snapshot.items.length} items)`, 72)
       });
@@ -392,8 +392,8 @@ class FiveStarMenuService {
     };
   }
 
-  async buildCategoryItemsPage(snapshot, categoryId, page = 0) {
-    const cleanCatId = String(categoryId || '').replace(/^cat_/, '');
+  async buildCategoryItemsPage(snapshot, categoryId, page = 0, { prefixed = false } = {}) {
+    const cleanCatId = String(categoryId || '').replace(/^fs:cat:/, '').replace(/:\d+$/, '').replace(/^cat_/, '');
     const category = (snapshot?.categories || []).find((c) => c.id === cleanCatId);
     const items = (snapshot?.items || []).filter((it) => it.category_id === cleanCatId);
 
@@ -413,7 +413,7 @@ class FiveStarMenuService {
     }
 
     const rows = slice.map((item) => ({
-      id: item.id,
+      id: prefixed ? `fs:item:${item.id}` : item.id,
       title: formatPriceRowTitle(item.name, item.price, 24),
       description: truncateText(
         `₹${item.price}${item.description ? ` • ${item.description}` : ''}`,
@@ -423,20 +423,20 @@ class FiveStarMenuService {
 
     if (safePage < totalPages - 1) {
       rows.push({
-        id: 'item_page_next',
+        id: prefixed ? `fs:ipage:${cleanCatId}:${safePage + 1}` : 'item_page_next',
         title: 'Next Items ➡️',
         description: truncateText(`Show items ${start + slice.length + 1}–${items.length}`, 72)
       });
     }
     if (safePage > 0) {
       rows.push({
-        id: 'item_page_prev',
+        id: prefixed ? `fs:ipage:${cleanCatId}:${safePage - 1}` : 'item_page_prev',
         title: '⬅️ Prev Items',
         description: `Go back to page ${safePage}`
       });
     }
     rows.push({
-      id: 'back_to_categories',
+      id: prefixed ? 'fs:menu:0' : 'back_to_categories',
       title: '⬅️ All Categories',
       description: 'Browse another menu category'
     });
@@ -461,7 +461,7 @@ class FiveStarMenuService {
   }
 
   async resolveSelectedItem(snapshot, itemId) {
-    const cleanId = String(itemId || '').trim();
+    const cleanId = String(itemId || '').replace(/^fs:item:/, '').trim();
     const item = (snapshot?.items || []).find((it) => it.id === cleanId);
     if (!item) {
       return {
@@ -574,6 +574,12 @@ class FiveStarMenuService {
       cart_summary: summary || '_No items in cart_',
       order_total: String(total)
     };
+  }
+
+  getPublicBaseUrl() {
+    const rawBase = String(process.env.APP_URL || process.env.BACKEND_URL || '').trim().replace(/\/+$/, '');
+    const baseRoot = rawBase.endsWith('/api') ? rawBase.slice(0, -4) : rawBase;
+    return /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(baseRoot) ? baseRoot : '';
   }
 
   mergeCartItems(existingCart = [], primaryItem = null, addonItem = null) {

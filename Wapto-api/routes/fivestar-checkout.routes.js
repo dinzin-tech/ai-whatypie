@@ -2,13 +2,18 @@ import express from 'express';
 import {
   renderFiveStarCheckoutPage,
   initFiveStarCheckoutPayment,
-  completeFiveStarCheckoutPayment
+  completeFiveStarCheckoutPayment,
+  renderFiveStarOrderMenuPage,
+  createFiveStarOrderSession
 } from '../controllers/fivestar-checkout.controller.js';
 
 const router = express.Router();
 
-router.get('/:token', renderFiveStarCheckoutPage);
-router.post('/:token/init-payment', initFiveStarCheckoutPayment);
-router.post('/:token/complete', completeFiveStarCheckoutPayment);
+router.get('/checkout/:token', renderFiveStarCheckoutPage);
+router.post('/checkout/:token/init-payment', initFiveStarCheckoutPayment);
+router.post('/checkout/:token/complete', completeFiveStarCheckoutPayment);
+
+router.get('/order', renderFiveStarOrderMenuPage);
+router.post('/order/create-session', createFiveStarOrderSession);
 
 export default router;

@@ -16,7 +16,7 @@ const __dirname = path.dirname(__filename);
 
 app.use(
   cors((req, callback) => {
-    if (req.path?.startsWith("/api/fivestar/checkout")) {
+    if (req.path?.startsWith("/api/fivestar")) {
       return callback(null, { origin: true, credentials: true });
     }
     const origin = req.header("Origin");
@@ -62,7 +62,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 import fiveStarCheckoutRoutes from "./routes/fivestar-checkout.routes.js";
-app.use("/api/fivestar/checkout", fiveStarCheckoutRoutes);
+app.use("/api/fivestar", fiveStarCheckoutRoutes);
 
 app.use("/api", denyMutationInDemo);
 

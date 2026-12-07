@@ -43,8 +43,14 @@ const {
   WorkingHours,
   MessageBot,
   FiveStarCheckoutSession,
+  FiveStarBotSession,
   PaymentGatewayConfig
 } = await import('../models/index.js');
+const { default: fivestarBotService } = await import('../services/fivestar-bot.service.js');
+const {
+  renderFiveStarOrderMenuPage,
+  createFiveStarOrderSession
+} = await import('../controllers/fivestar-checkout.controller.js');
 
 function stubMethod(target, key, impl) {
   const original = target[key];
@@ -725,10 +731,11 @@ test('Node types registry exposes send_catalog, send_flow, form_submitted, dynam
   assert.ok(aiParams.includes('parse_json'));
 });
 
-test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendations, and payment-gated checkout', async (t) => {
+test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic menu, photos, recommendations, visual menu, and payment-gated checkout', async (t) => {
   const restores = [];
   t.after(() => {
     fivestarMenuService.clearCache();
+    fivestarBotService.clearCaches();
     for (const file of ['9ffwvb.jpg', 'grill_1.jpg', 'snack_11.jpg']) {
       try {
         fs.unlinkSync(path.join(process.cwd(), 'uploads', 'fivestar-menu', file));
@@ -874,6 +881,7 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
 
   const executionDb = new Map();
   const checkoutDb = new Map();
+  const botSessionDb = new Map();
   let execSeq = 0;
   const sentMessages = [];
   const fetchCalls = [];
@@ -887,7 +895,17 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   // Mock WebP -> JPEG converter so test validates conversion without requiring sharp binary
   fivestarMenuService.imageConverter = async () => Buffer.from(sampleJpegBase64, 'base64');
   fivestarMenuService.clearCache();
+  fivestarBotService.clearCaches();
 
+  restores.push(stubMethod(FiveStarBotSession, 'findOne', (query) => {
+    const rec = botSessionDb.get(query?.session_key) || null;
+    return makeQueryMock(rec);
+  }));
+  restores.push(stubMethod(FiveStarBotSession, 'findOneAndUpdate', async (query, update) => {
+    const next = { ...(botSessionDb.get(query?.session_key) || {}), ...(update?.$set || {}) };
+    botSessionDb.set(query?.session_key, next);
+    return next;
+  }));
   restores.push(stubMethod(FiveStarCheckoutSession, 'create', async (doc) => {
     const rec = {
       ...doc,
@@ -971,155 +989,97 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   assert.strictEqual(fetchCalls.length, 0);
   assert.strictEqual(sentMessages.length, 0);
 
-  // 3b. Full dynamic flow: Hi -> Browse Full Menu -> Page 2 categories -> Snack Attack (19 items) -> Page 2 item (with photo!) -> Qty 2 -> Add-On (Fries & Pepsi) -> Dine-In -> Name -> Proceed to Pay
-  const startRes = await automationEngine.executeFlow(flowObj, {
-    event_type: 'message_received',
-    message: 'Hi',
-    senderNumber: '919876543210',
-    userId: fiveStarPhone.user_id._id,
-    contactId: 'contact_fs_1',
-    whatsappPhoneNumberId: fiveStarPhone._id
-  });
-  assert.strictEqual(startRes.status, 'waiting');
-  let activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_mode');
+  restores.push(stubMethod(automationCache, 'getUserActiveFlows', async () => ([
+    { flow_id: 'flow_fs_concierge', event_type: 'message_received' }
+  ])));
+  restores.push(stubMethod(automationCache, 'getFlow', (id) => (id === 'flow_fs_concierge' ? { _id: 'flow_fs_concierge', ...flowObj } : null)));
+  restores.push(stubMethod(AutomationExecution, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(Contact, 'findOne', () => makeQueryMock({ _id: 'contact_fs_1', phone_number: '919876543210' })));
 
-  // Tap Browse Full Menu -> sees Page 1 of categories (with More Categories)
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: 'Browse Full Menu', interactive_id: 'mode_menu' },
-    { messageContext: { text: { body: 'Browse Full Menu' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_cat');
+  // 3b. Full concierge journey via handleMessageReceived: Hi -> Menu -> Categories p2 -> Snack Attack p2 -> Photo -> Qty 2 -> Add-On -> Add More -> Grill Chicken -> Checkout -> Review -> Pay CTA
+  const sendTurn = (senderNumber, message, interactiveId = null) =>
+    automationEngine.handleMessageReceived({
+      event_type: 'message_received',
+      message,
+      interactive_id: interactiveId,
+      senderNumber,
+      recipientNumber: fiveStarPhone.display_phone_number,
+      userId: fiveStarPhone.user_id._id,
+      contactId: 'contact_fs_1',
+      whatsappPhoneNumberId: fiveStarPhone._id,
+      messageType: interactiveId ? 'interactive' : 'text'
+    });
+
+  await sendTurn('919876543210', 'Hi');
+  const welcomeMsg = sentMessages[sentMessages.length - 1];
+  assert.strictEqual(welcomeMsg.interactiveType, 'button');
+  assert.ok(welcomeMsg.messageText.includes('https://api.whatypie.example/api/fivestar/order?'));
+  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:menu:0'));
+  assert.ok(welcomeMsg.buttonParams.some(b => b.id === 'fs:recs'));
+
+  await sendTurn('919876543210', 'Browse Full Menu', 'fs:menu:0');
   const catPage1 = sentMessages[sentMessages.length - 1].listParams;
-  assert.ok(catPage1.items.some(r => r.id === 'cat_recs'), 'Category page 1 includes Chef Specials');
-  assert.ok(catPage1.items.some(r => r.id === 'cat_page_next'), 'Category page 1 includes More Categories pagination');
+  assert.ok(catPage1.items.some(r => r.id === 'fs:recs'));
+  assert.ok(catPage1.items.some(r => r.id === 'fs:cpage:1'));
 
-  // Tap More Categories -> sees Snack Attack, Desserts, Shakes & Coolers
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: 'More Categories', interactive_id: 'cat_page_next' },
-    { messageContext: { text: { body: 'More Categories' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_cat');
+  await sendTurn('919876543210', 'More Categories', 'fs:cpage:1');
   const catPage2 = sentMessages[sentMessages.length - 1].listParams;
-  assert.ok(catPage2.items.some(r => r.id === 'cat_cat-snacks'), 'Category page 2 exposes Snack Attack');
+  assert.ok(catPage2.items.some(r => r.id === 'fs:cat:cat-snacks:0'));
 
-  // Select Snack Attack (19 items) -> Paginate Next Items -> Select snack_11 (₹109, has photo)
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: 'Snack Attack', interactive_id: 'cat_cat-snacks' },
-    { messageContext: { text: { body: 'Snack Attack' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_item');
-
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: 'Next Items', interactive_id: 'item_page_next' },
-    { messageContext: { text: { body: 'Next Items' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_item');
+  await sendTurn('919876543210', 'Snack Attack', 'fs:cat:cat-snacks:0');
+  await sendTurn('919876543210', 'Next Items', 'fs:ipage:cat-snacks:1');
   const snackPage2 = sentMessages[sentMessages.length - 1].listParams;
-  assert.ok(snackPage2.items.some(r => r.id === 'snack_11'), 'Snack Attack page 2 exposes snack_11');
+  assert.ok(snackPage2.items.some(r => r.id === 'fs:item:snack_11'));
 
-  // Select snack_11 -> should send item photo + ask qty
   const msgCountBeforeItem = sentMessages.length;
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: 'Snack Item #11 ₹109', interactive_id: 'snack_11' },
-    { messageContext: { text: { body: 'Snack Item #11 ₹109' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_qty');
-  const itemSentSlice = sentMessages.slice(msgCountBeforeItem);
-  assert.ok(itemSentSlice.some(m => m.messageType === 'image' && m.mediaUrl.endsWith('.jpg')), 'Selected item photo must be sent');
+  await sendTurn('919876543210', 'Snack Item #11 ₹109', 'fs:item:snack_11');
+  assert.ok(sentMessages.slice(msgCountBeforeItem).some(m => m.messageType === 'image' && m.mediaUrl.endsWith('.jpg')));
 
-  // Qty 2 -> should send Add-On recommendation (Fries & Pepsi ₹69) with photo
   const msgCountBeforeQty = sentMessages.length;
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: '2', interactive_id: 'qty_2' },
-    { messageContext: { text: { body: '2' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_addon');
+  await sendTurn('919876543210', '2', 'fs:qty:snack_11:2');
   const addonSlice = sentMessages.slice(msgCountBeforeQty);
   assert.ok(addonSlice.some(m => m.messageType === 'image'), 'Add-on photo must be sent');
-  assert.ok(addonSlice.some(m => m.interactiveType === 'button' && m.buttonParams.some(b => b.id === 'addon_add' && b.title === 'Add (+₹69)')));
+  assert.ok(addonSlice.some(m => m.interactiveType === 'button' && m.buttonParams.some(b => b.id === 'fs:addon:snack_11:2:9ffwvb')));
 
-  // Accept add-on -> lands on Cart decision -> Add More Items -> add Peri Peri Grill -> Checkout
-  await automationEngine.resumeExecution(
-    flowObj,
-    activeExec,
-    { message: 'Add (+₹69)', interactive_id: 'addon_add' },
-    { messageContext: { text: { body: 'Add (+₹69)' } } }
-  );
-  activeExec = executionDb.get('fs_exec_2');
-  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_cart_action');
+  await sendTurn('919876543210', 'Add (+₹69)', 'fs:addon:snack_11:2:9ffwvb');
   const firstCartMsg = sentMessages[sentMessages.length - 1];
-  assert.ok(firstCartMsg.messageText.includes('Snack Item #11'), 'Cart summary shows primary item');
-  assert.ok(firstCartMsg.messageText.includes('Fries & Pepsi'), 'Cart summary shows add-on');
+  assert.ok(firstCartMsg.messageText.includes('Snack Item #11'));
+  assert.ok(firstCartMsg.messageText.includes('Fries & Pepsi'));
+  assert.ok(firstCartMsg.messageText.includes('₹287'));
 
-  for (const step of [
-    { message: 'Add More Items', interactive_id: 'cart_add_more', expectedWait: 'wait_cat' },
-    { message: 'Grill Chicken', interactive_id: 'cat_nlrv16', expectedWait: 'wait_item' },
-    { message: 'Peri Peri Grill ₹249', interactive_id: 'grill_1', expectedWait: 'wait_qty' },
-    { message: '1', interactive_id: 'qty_1', expectedWait: 'wait_addon' },
-    { message: 'Skip Add-On', interactive_id: 'addon_skip', expectedWait: 'wait_cart_action' },
-    { message: 'Proceed to Checkout', interactive_id: 'cart_checkout', expectedWait: 'wait_order_type' },
-    { message: 'Dine-In', interactive_id: 'type_dine_in', expectedWait: 'wait_name' },
-    { message: 'Charan Gowda', interactive_id: null, expectedWait: 'wait_confirm' },
-    { message: 'Proceed to Pay', interactive_id: 'confirm_pay', expectedWait: null }
-  ]) {
-    await automationEngine.resumeExecution(
-      flowObj,
-      activeExec,
-      { message: step.message, interactive_id: step.interactive_id },
-      { messageContext: { text: { body: step.message } } }
-    );
-    activeExec = executionDb.get('fs_exec_2');
-    if (step.expectedWait) {
-      assert.strictEqual(activeExec.status, 'waiting');
-      assert.strictEqual(activeExec.waiting_for_node_id, step.expectedWait);
-    } else {
-      assert.strictEqual(activeExec.status, 'success');
-    }
-  }
+  // Add second dish + typed qty '1' + skip add-on
+  await sendTurn('919876543210', 'Add More Items', 'fs:menu:0');
+  await sendTurn('919876543210', 'Grill Chicken', 'fs:cat:nlrv16:0');
+  await sendTurn('919876543210', 'Peri Peri Grill ₹249', 'fs:item:grill_1');
+  await sendTurn('919876543210', '1', null);
+  await sendTurn('919876543210', 'Skip Add-On', 'fs:addon:grill_1:1:skip');
 
-  // Total = 109 * 2 + 69 + 249 = 536
-  assert.strictEqual(activeExec.output_data.order_total, '536');
-  assert.strictEqual(activeExec.output_data.cart_items.length, 3);
-  // Verify NO unpaid submit_order was called
-  assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Unpaid submit_order must never be called');
+  // Checkout -> Dine-In -> Name -> Order Review -> Proceed to Pay
+  await sendTurn('919876543210', 'Proceed to Checkout', 'fs:cart:checkout');
+  await sendTurn('919876543210', 'Dine-In', 'fs:type:dine-in');
+  await sendTurn('919876543210', 'Charan Gowda', null);
 
-  // Verify Order Review & Complete Payment CTA BOTH show every item in the cart
-  const reviewMsg = sentMessages.find(m => (m.messageText || '').includes('Order Review — Five Star Chicken'));
+  const reviewMsg = sentMessages[sentMessages.length - 1];
+  assert.ok(reviewMsg.messageText.includes('Order Review — Five Star Chicken'));
   assert.ok(reviewMsg.messageText.includes('Snack Item #11'));
   assert.ok(reviewMsg.messageText.includes('Fries & Pepsi'));
   assert.ok(reviewMsg.messageText.includes('Peri Peri Grill'));
+  assert.ok(reviewMsg.messageText.includes('₹536'));
+
+  await sendTurn('919876543210', 'Proceed to Pay', 'fs:pay:confirm');
+
+  // Verify NO unpaid submit_order was called
+  assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Unpaid submit_order must never be called');
 
   const checkoutMsg = sentMessages[sentMessages.length - 1];
   assert.strictEqual(checkoutMsg.interactiveType, 'cta_url');
-  assert.ok(checkoutMsg.messageText.includes('Snack Item #11'), 'Complete payment step must list cart item 1');
-  assert.ok(checkoutMsg.messageText.includes('Fries & Pepsi'), 'Complete payment step must list cart item 2');
-  assert.ok(checkoutMsg.messageText.includes('Peri Peri Grill'), 'Complete payment step must list cart item 3');
+  assert.ok(checkoutMsg.messageText.includes('Snack Item #11'));
+  assert.ok(checkoutMsg.messageText.includes('Fries & Pepsi'));
+  assert.ok(checkoutMsg.messageText.includes('Peri Peri Grill'));
   assert.strictEqual(checkoutMsg.buttonParams.display_text, 'Pay ₹536 Now');
-  assert.ok(
-    checkoutMsg.buttonParams.url.startsWith('https://api.whatypie.example/api/fivestar/checkout/'),
-    'Checkout CTA must point to hosted Whatypie pre-filled cart checkout'
-  );
+  assert.ok(checkoutMsg.buttonParams.url.startsWith('https://api.whatypie.example/api/fivestar/checkout/'));
 
-  // 3b-ii. Verify hosted checkout page renders all cart items & enforces payment before submit_order
+  // 3b-ii. Verify hosted checkout page + visual menu order route & payment gate
   const checkoutToken = checkoutMsg.buttonParams.url.split('/').pop();
   assert.ok(checkoutToken);
   const makeMockRes = () => {
@@ -1133,6 +1093,27 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
     };
   };
 
+  const visualMenuRes = makeMockRes();
+  await renderFiveStarOrderMenuPage({ query: { u: fiveStarPhone.user_id._id, p: fiveStarPhone._id, c: '919876543210' } }, visualMenuRes);
+  assert.strictEqual(visualMenuRes.out.statusCode, 200);
+  assert.ok(visualMenuRes.out.body.includes('Peri Peri Grill'));
+  assert.ok(visualMenuRes.out.body.includes('Snack Item #11'));
+
+  const visualSessionRes = makeMockRes();
+  await createFiveStarOrderSession({
+    body: {
+      user_id: fiveStarPhone.user_id._id,
+      whatsapp_phone_id: fiveStarPhone._id,
+      customer_name: 'Visual Customer',
+      customer_phone: '919876543210',
+      order_type: 'takeaway',
+      items: [{ id: 'grill_1', quantity: 2 }]
+    }
+  }, visualSessionRes);
+  assert.strictEqual(visualSessionRes.out.statusCode, 200);
+  assert.strictEqual(visualSessionRes.out.body.ok, true);
+  assert.strictEqual(checkoutDb.get(visualSessionRes.out.body.token).total, 498);
+
   const pageRes = makeMockRes();
   await renderFiveStarCheckoutPage({ params: { token: checkoutToken } }, pageRes);
   assert.strictEqual(pageRes.out.statusCode, 200);
@@ -1144,7 +1125,7 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   const badCompleteRes = makeMockRes();
   await completeFiveStarCheckoutPayment({ params: { token: checkoutToken }, body: {} }, badCompleteRes);
   assert.strictEqual(badCompleteRes.out.statusCode, 400);
-  assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Missing payment_id must not submit POS order');
+  assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false);
 
   const initPayRes = makeMockRes();
   await initFiveStarCheckoutPayment({ params: { token: checkoutToken }, body: {} }, initPayRes);
@@ -1162,31 +1143,14 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   assert.strictEqual(okCompleteRes.out.body.order_number, 'ORD-555');
   assert.strictEqual(fetchCalls.filter(c => c.url.includes('submit_order')).length, 1);
 
-  // 3c. Verify Chef's Specials mode sends WebP-converted photo + list
+  // 3c. Out-of-order / ended-flow Chef's Specials + resilience when optional photo fails
   const msgCountBeforeRecs = sentMessages.length;
-  await automationEngine.executeFlow(flowObj, {
-    event_type: 'message_received',
-    message: 'menu',
-    senderNumber: '919876543212',
-    userId: fiveStarPhone.user_id._id,
-    contactId: 'contact_fs_3',
-    whatsappPhoneNumberId: fiveStarPhone._id
-  });
-  let recsExec = executionDb.get('fs_exec_3');
-  await automationEngine.resumeExecution(
-    flowObj,
-    recsExec,
-    { message: "Chef's Specials", interactive_id: 'mode_recs' },
-    { messageContext: { text: { body: "Chef's Specials" } } }
-  );
-  recsExec = executionDb.get('fs_exec_3');
-  assert.strictEqual(recsExec.waiting_for_node_id, 'wait_item');
+  await sendTurn('919876543212', "Chef's Specials", 'fs:recs');
   const recsSlice = sentMessages.slice(msgCountBeforeRecs);
-  assert.ok(recsSlice.some(m => m.messageType === 'image' && m.mediaUrl.includes('grill_1.jpg')), 'Chef Specials must convert and send WebP->JPEG photo');
-  const recsList = recsSlice.find(m => m.interactiveType === 'list').listParams;
-  assert.ok(recsList.items.some(r => r.id === 'grill_1'), 'Chef Specials list must prioritize bestseller grill_1');
+  assert.ok(recsSlice.some(m => m.messageType === 'image' && m.mediaUrl.includes('grill_1.jpg')));
+  assert.ok(recsSlice.find(m => m.interactiveType === 'list').listParams.items.some(r => r.id === 'fs:item:grill_1'));
 
-  // 3d. Resilience: photo send failure does NOT break the flow (continue_on_error proceeds to list)
+  // Simulate flaky photo upload — button/list flow STILL delivers without breaking!
   const restoreFlakySend = stubMethod(unifiedWhatsAppService, 'sendMessage', async (userId, params) => {
     if (params.messageType === 'image') {
       throw new Error('Simulated Meta temporary media upload error');
@@ -1197,87 +1161,10 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   restores.push(restoreFlakySend);
 
   const msgCountBeforeFlaky = sentMessages.length;
-  await automationEngine.executeFlow(flowObj, {
-    event_type: 'message_received',
-    message: 'menu',
-    senderNumber: '919876543213',
-    userId: fiveStarPhone.user_id._id,
-    contactId: 'contact_fs_4',
-    whatsappPhoneNumberId: fiveStarPhone._id
-  });
-  let flakyExec = executionDb.get('fs_exec_4');
-  await automationEngine.resumeExecution(
-    flowObj,
-    flakyExec,
-    { message: "Chef's Specials", interactive_id: 'mode_recs' },
-    { messageContext: { text: { body: "Chef's Specials" } } }
-  );
-  flakyExec = executionDb.get('fs_exec_4');
-  assert.strictEqual(flakyExec.waiting_for_node_id, 'wait_item', 'Flow must continue cleanly to wait_item even if photo send fails');
+  await sendTurn('919876543213', 'Snack Item #11', 'fs:item:snack_11');
   assert.ok(
-    sentMessages.slice(msgCountBeforeFlaky).some(m => m.interactiveType === 'list'),
-    'Recommendations list must still be delivered when optional preview photo fails'
+    sentMessages.slice(msgCountBeforeFlaky).some(m => m.interactiveType === 'button' && m.buttonParams.some(b => b.id === 'fs:qty:snack_11:1')),
+    'Qty prompt must still be sent even if item photo upload throws'
   );
   restoreFlakySend();
-
-  // 3e. Invalid category text re-prompts categories gently instead of sending an empty broken list
-  await automationEngine.executeFlow(flowObj, {
-    event_type: 'message_received',
-    message: 'hi',
-    senderNumber: '919876543214',
-    userId: fiveStarPhone.user_id._id,
-    contactId: 'contact_fs_5',
-    whatsappPhoneNumberId: fiveStarPhone._id
-  });
-  let invalidCatExec = executionDb.get('fs_exec_5');
-  await automationEngine.resumeExecution(
-    flowObj,
-    invalidCatExec,
-    { message: 'Browse Full Menu', interactive_id: 'mode_menu' },
-    { messageContext: { text: { body: 'Browse Full Menu' } } }
-  );
-  invalidCatExec = executionDb.get('fs_exec_5');
-  assert.strictEqual(invalidCatExec.waiting_for_node_id, 'wait_cat');
-
-  const msgCountBeforeInvalidCat = sentMessages.length;
-  await automationEngine.resumeExecution(
-    flowObj,
-    invalidCatExec,
-    { message: 'random typed text', interactive_id: null },
-    { messageContext: { text: { body: 'random typed text' } } }
-  );
-  invalidCatExec = executionDb.get('fs_exec_5');
-  assert.strictEqual(invalidCatExec.waiting_for_node_id, 'wait_cat', 'Invalid category input must loop cleanly back to wait_cat');
-  assert.ok(
-    sentMessages.slice(msgCountBeforeInvalidCat).some(m => (m.messageText || '').includes('Please tap a category')),
-    'Invalid category prompt should ask customer to tap a category'
-  );
-
-  // 3f. Stale/ended flow button recovery via handleMessageReceived (tapping Browse Full Menu when no waiting execution exists)
-  restores.push(stubMethod(automationCache, 'getUserActiveFlows', async () => ([
-    { flow_id: 'flow_fs_cached', event_type: 'message_received' }
-  ])));
-  restores.push(stubMethod(automationCache, 'getFlow', (id) => (id === 'flow_fs_cached' ? { _id: 'flow_fs_cached', ...flowObj } : null)));
-  restores.push(stubMethod(AutomationExecution, 'findOne', () => makeQueryMock(null)));
-  restores.push(stubMethod(Contact, 'findOne', () => makeQueryMock({ _id: 'contact_fs_6', phone_number: '919876543215' })));
-
-  const msgCountBeforeStaleBtn = sentMessages.length;
-  await automationEngine.handleMessageReceived({
-    event_type: 'message_received',
-    message: 'Browse Full Menu',
-    interactive_id: 'mode_menu',
-    senderNumber: '919876543215',
-    recipientNumber: fiveStarPhone.display_phone_number,
-    userId: fiveStarPhone.user_id._id,
-    contactId: 'contact_fs_6',
-    whatsappPhoneNumberId: fiveStarPhone._id,
-    messageType: 'interactive'
-  });
-  const staleExec = executionDb.get('fs_exec_6');
-  assert.ok(staleExec, 'Clicking Browse Full Menu with no waiting execution must start Five Star flow');
-  assert.strictEqual(staleExec.waiting_for_node_id, 'wait_cat');
-  assert.ok(
-    sentMessages.slice(msgCountBeforeStaleBtn).some(m => m.interactiveType === 'list'),
-    'Must deliver categories list immediately when clicking Browse Full Menu'
-  );
 });

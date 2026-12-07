@@ -6,6 +6,7 @@ import { getSheetsClient, getCalendarClient, handleGoogleApiError } from './goog
 import { PROVIDER_TYPES } from '../services/whatsapp/unified-whatsapp.service.js';
 import appointmentService from '../services/appointment.service.js';
 import fivestarMenuService from '../services/fivestar-menu.service.js';
+import fivestarBotService from '../services/fivestar-bot.service.js';
 import automationCache from './automation-cache.js';
 import { callAIModel } from './ai-utils.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -435,6 +436,61 @@ class AutomationEngine {
 
         if (flow && flow.is_active && !flow.deleted_at) {
           console.log(`Checking conditions for flow:`, flow.name);
+          const isSingleTurnConcierge =
+            flow.name === FIVE_STAR_FLOW_NAME_CONST &&
+            Array.isArray(flow.nodes) &&
+            flow.nodes.some((n) => n?.parameters?.custom_logic === 'fivestar_bot_turn');
+
+          if (isSingleTurnConcierge) {
+            const phoneOnlyTriggers = (flow.triggers || []).filter(t => t.event_type === 'message_received').map(t => ({
+              ...t,
+              conditions: Array.isArray(t.conditions)
+                ? t.conditions.filter(c => c.field === 'whatsappPhoneNumberId')
+                : t.conditions
+            }));
+            const phoneMatched = this.checkMessageTriggerConditions(
+              { ...flow, triggers: phoneOnlyTriggers },
+              message,
+              senderNumber,
+              recipientNumber,
+              messageType,
+              null,
+              eventData,
+              normalizedMessagePayload
+            );
+            if (!phoneMatched) {
+              console.log(`Flow conditions not met for: ${flow.name}`);
+              continue;
+            }
+
+            const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
+            const isFsButton = String(eventData.interactive_id || '').startsWith('fs:');
+            const hasActiveStep = !shouldExecute && !isFsButton
+              ? await fivestarBotService.hasPendingInputStep(userId, eventData.whatsappPhoneNumberId, senderNumber)
+              : false;
+
+            if (shouldExecute || isFsButton || hasActiveStep) {
+              console.log(`Executing Five Star Concierge turn for: ${message || eventData.interactive_id}`);
+              await fivestarBotService.handleTurn({
+                event_type: 'message_received',
+                message,
+                interactive_id: eventData.interactive_id || null,
+                messagePayload: normalizedMessagePayload,
+                senderNumber,
+                recipientNumber,
+                userId,
+                messageType,
+                contactId: eventData.contactId || contact?._id?.toString() || null,
+                contact,
+                whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
+                timestamp: new Date()
+              });
+              break;
+            }
+            console.log(`Flow conditions not met for: ${flow.name}`);
+            continue;
+          }
+
           const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
           console.log(`Should execute flow: ${shouldExecute}`);
           let jumpStart = null;
@@ -2279,6 +2335,10 @@ class AutomationEngine {
         output: { ...inputData, order: updated, order_status_updated: status },
         ...(updated ? {} : { error: 'Order not found' })
       };
+    }
+
+    if (custom_logic === 'fivestar_bot_turn') {
+      return await fivestarBotService.handleTurn(inputData);
     }
 
     if (custom_logic === 'fivestar_check_store') {

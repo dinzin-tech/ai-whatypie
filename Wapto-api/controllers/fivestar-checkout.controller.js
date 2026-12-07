@@ -2,7 +2,8 @@ import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import {
   FiveStarCheckoutSession,
-  PaymentGatewayConfig
+  PaymentGatewayConfig,
+  WhatsappPhoneNumber
 } from '../models/index.js';
 import fivestarMenuService from '../services/fivestar-menu.service.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
@@ -487,5 +488,281 @@ export async function completeFiveStarCheckoutPayment(req, res) {
     return res.status(500).json({ ok: false, error: error.message || 'Failed to complete order.' });
   } finally {
     inFlightTokens.delete(token);
+  }
+}
+
+export async function renderFiveStarOrderMenuPage(req, res) {
+  try {
+    const snapshot = await fivestarMenuService.getMenuSnapshot();
+    const recsIds = new Set(fivestarMenuService.getRecommendedItems(snapshot, 8).map((i) => i.id));
+    const userId = String(req.query.u || '').trim();
+    const phoneId = String(req.query.p || '').trim();
+    const customerPhone = String(req.query.c || '').trim();
+
+    const itemsPayload = await Promise.all(
+      (snapshot.items || []).map(async (it) => {
+        const imgUrl = await fivestarMenuService.resolveItemImageUrl(it);
+        return {
+          id: it.id,
+          name: it.name,
+          description: it.description || '',
+          price: Number(it.price) || 0,
+          category_id: it.category_id,
+          category_name: it.category_name,
+          isBestseller: recsIds.has(it.id),
+          isVeg: Boolean(it.isVeg),
+          image: imgUrl && imgUrl.startsWith('/uploads/') ? imgUrl : ''
+        };
+      })
+    );
+
+    const bootstrapData = {
+      store_open: snapshot.store_open !== false,
+      status_text: snapshot.status_text || 'Open Now',
+      status_message: snapshot.message || '',
+      user_id: userId,
+      whatsapp_phone_id: phoneId,
+      customer_phone: customerPhone,
+      categories: snapshot.categories || [],
+      items: itemsPayload
+    };
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Order Online — Five Star Chicken Nelamangala</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <style>
+    body{margin:0;background:#0e0d0b;color:#f5efe6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:92px;}
+    .wrap{max-width:640px;margin:0 auto;padding:16px;}
+    .cats{display:flex;gap:8px;overflow-x:auto;padding:10px 0;scrollbar-width:none;}
+    .cat{background:#1b1711;border:1px solid #352d20;color:#e5dccb;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;}
+    .cat.active{background:#eab308;color:#111;border-color:#eab308;}
+    .card{display:flex;gap:12px;align-items:center;background:#171410;border:1px solid #2d261b;border-radius:14px;padding:12px;margin-bottom:10px;}
+    .thumb{width:76px;height:76px;border-radius:10px;object-fit:cover;background:#241f18;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:26px;}
+    .btn{background:#eab308;color:#111;border:none;border-radius:10px;padding:8px 14px;font-weight:800;cursor:pointer;}
+    .qtybar{display:flex;align-items:center;gap:8px;background:#241f18;border:1px solid #4a3d28;border-radius:10px;padding:4px 8px;}
+    .qbtn{background:none;border:none;color:#eab308;font-size:18px;font-weight:800;cursor:pointer;padding:0 6px;}
+    .bar{position:fixed;bottom:0;left:0;right:0;background:#171410;border-top:1px solid #3a3123;padding:12px 16px;display:flex;justify-content:center;z-index:20;}
+    .bar-in{max-width:640px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;}
+    .modal{position:fixed;inset:0;background:rgba(0,0,0,.78);display:none;align-items:flex-end;justify-content:center;z-index:50;}
+    .sheet{background:#171410;border-top:1px solid #3a3123;border-radius:18px 18px 0 0;width:100%;max-width:640px;max-height:88vh;overflow-y:auto;padding:20px;box-sizing:border-box;}
+    input,select{width:100%;box-sizing:border-box;background:#110e0b;border:1px solid #3a3123;color:#fff7e8;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:6px;}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+      <div>
+        <div style="font-size:20px;font-weight:800;color:#eab308;">🍗 Five Star Chicken</div>
+        <div style="font-size:12px;color:#b8ab96;">Nelamangala Flagship • Full Menu (${itemsPayload.length} Items)</div>
+      </div>
+      <span style="font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px;background:${bootstrapData.store_open ? '#0f291e;color:#4ade80' : '#2d1515;color:#fecaca'};">${escapeHtml(bootstrapData.status_text)}</span>
+    </div>
+    <input id="searchInput" placeholder="Search chicken, burgers, combos, coolers..." oninput="renderMenu()" style="margin-top:12px;" />
+    <div id="catBar" class="cats"></div>
+    <div id="menuList"></div>
+  </div>
+
+  <div id="cartBar" class="bar" style="display:none;">
+    <div class="bar-in">
+      <div>
+        <div id="barCount" style="font-size:13px;color:#b8ab96;"></div>
+        <div id="barTotal" style="font-size:18px;font-weight:800;color:#eab308;"></div>
+      </div>
+      <button class="btn" style="padding:12px 20px;font-size:15px;" onclick="openCart()">View Cart &amp; Pay →</button>
+    </div>
+  </div>
+
+  <div id="cartModal" class="modal" onclick="if(event.target===this)closeCart()">
+    <div class="sheet">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:18px;font-weight:800;color:#eab308;">🛒 Your Order Cart</div>
+        <button onclick="closeCart()" style="background:none;border:none;color:#b8ab96;font-size:20px;cursor:pointer;">✕</button>
+      </div>
+      <div id="cartItemsWrap" style="margin-top:12px;"></div>
+      <div style="margin-top:14px;">
+        <label style="font-size:12px;color:#b8ab96;">Order Type</label>
+        <select id="orderTypeInput"><option value="takeaway">Takeaway</option><option value="dine-in">Dine-In</option></select>
+      </div>
+      <div style="margin-top:10px;">
+        <label style="font-size:12px;color:#b8ab96;">Full Name</label>
+        <input id="nameInput" placeholder="Enter your name" />
+      </div>
+      <div style="margin-top:10px;">
+        <label style="font-size:12px;color:#b8ab96;">WhatsApp Phone</label>
+        <input id="phoneInput" placeholder="10-digit or 91XXXXXXXXXX" />
+      </div>
+      <div id="payErr" style="color:#f87171;font-size:13px;margin-top:10px;"></div>
+      <button id="sheetPayBtn" class="btn" style="width:100%;margin-top:14px;padding:14px;font-size:16px;" onclick="payNow()"></button>
+    </div>
+  </div>
+
+  <script>
+    const DATA = ${JSON.stringify(bootstrapData)};
+    let activeCat = 'all';
+    const cart = new Map();
+    document.getElementById('phoneInput').value = DATA.customer_phone || '';
+
+    function renderCats() {
+      const bar = document.getElementById('catBar');
+      const pills = [{ id: 'all', name: 'All (' + DATA.items.length + ')' }, { id: 'recs', name: "⭐ Chef's Specials" }, ...DATA.categories];
+      bar.innerHTML = pills.map(c =>
+        '<button class="cat ' + (activeCat === c.id ? 'active' : '') + '" onclick="setCat(\\'' + c.id.replace(/'/g, '') + '\\')">' + escapeJsHtml(c.name) + '</button>'
+      ).join('');
+    }
+    function escapeJsHtml(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+    function setCat(id){ activeCat = id; renderCats(); renderMenu(); }
+    function addQty(id, delta){
+      const next = (cart.get(id) || 0) + delta;
+      if (next <= 0) cart.delete(id); else cart.set(id, next);
+      renderMenu(); updateBar(); if (document.getElementById('cartModal').style.display === 'flex') renderCartSheet();
+    }
+    function getCartArray(){
+      const out = [];
+      for (const [id, qty] of cart.entries()){
+        const it = DATA.items.find(x => x.id === id);
+        if (it) out.push({ ...it, quantity: qty });
+      }
+      return out;
+    }
+    function updateBar(){
+      const items = getCartArray();
+      const bar = document.getElementById('cartBar');
+      if (!items.length){ bar.style.display = 'none'; return; }
+      const count = items.reduce((a,b) => a + b.quantity, 0);
+      const total = items.reduce((a,b) => a + b.price * b.quantity, 0);
+      document.getElementById('barCount').textContent = count + ' item' + (count===1?'':'s') + ' added';
+      document.getElementById('barTotal').textContent = '₹' + total;
+      bar.style.display = 'flex';
+    }
+    function renderMenu(){
+      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+      const list = DATA.items.filter(it => {
+        if (activeCat === 'recs' && !it.isBestseller) return false;
+        if (activeCat !== 'all' && activeCat !== 'recs' && it.category_id !== activeCat) return false;
+        if (q && !it.name.toLowerCase().includes(q) && !(it.description||'').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      document.getElementById('menuList').innerHTML = list.map(it => {
+        const qty = cart.get(it.id) || 0;
+        const img = it.image ? '<img class="thumb" src="' + escapeJsHtml(it.image) + '" loading="lazy" />' : '<div class="thumb">🍗</div>';
+        const ctrl = qty > 0
+          ? '<div class="qtybar"><button class="qbtn" onclick="addQty(\\'' + it.id + '\\',-1)">−</button><span>' + qty + '</span><button class="qbtn" onclick="addQty(\\'' + it.id + '\\',1)">+</button></div>'
+          : '<button class="btn" onclick="addQty(\\'' + it.id + '\\',1)">+ Add</button>';
+        return '<div class="card">' + img + '<div style="flex:1;min-width:0;"><div style="font-weight:700;font-size:15px;">' + (it.isBestseller ? '⭐ ' : '') + escapeJsHtml(it.name) + '</div><div style="font-size:12px;color:#b8ab96;margin-top:2px;">' + escapeJsHtml(it.description || it.category_name) + '</div><div style="font-weight:800;color:#eab308;margin-top:6px;">₹' + it.price + '</div></div>' + ctrl + '</div>';
+      }).join('') || '<div style="padding:24px;text-align:center;color:#999;">No matching dishes.</div>';
+    }
+    function openCart(){ renderCartSheet(); document.getElementById('cartModal').style.display = 'flex'; }
+    function closeCart(){ document.getElementById('cartModal').style.display = 'none'; }
+    function renderCartSheet(){
+      const items = getCartArray();
+      if (!items.length){ closeCart(); return; }
+      const total = items.reduce((a,b) => a + b.price * b.quantity, 0);
+      document.getElementById('cartItemsWrap').innerHTML = items.map(it =>
+        '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #2a241b;"><div><div style="font-weight:600;">' + escapeJsHtml(it.name) + '</div><div style="font-size:12px;color:#b8ab96;">₹' + it.price + ' × ' + it.quantity + '</div></div><div style="display:flex;align-items:center;gap:10px;"><div class="qtybar"><button class="qbtn" onclick="addQty(\\'' + it.id + '\\',-1)">−</button><span>' + it.quantity + '</span><button class="qbtn" onclick="addQty(\\'' + it.id + '\\',1)">+</button></div><b>₹' + (it.price*it.quantity) + '</b></div></div>'
+      ).join('');
+      document.getElementById('sheetPayBtn').textContent = DATA.store_open ? ('Pay ₹' + total + ' & Confirm Order') : 'Store Closed';
+      document.getElementById('sheetPayBtn').disabled = !DATA.store_open;
+    }
+    async function payNow(){
+      const errEl = document.getElementById('payErr');
+      const btn = document.getElementById('sheetPayBtn');
+      const name = (document.getElementById('nameInput').value || '').trim();
+      const phone = (document.getElementById('phoneInput').value || '').trim();
+      const order_type = document.getElementById('orderTypeInput').value;
+      const items = getCartArray().map(it => ({ id: it.id, quantity: it.quantity }));
+      if (!name || !phone || !items.length){ errEl.textContent = 'Please enter your name, phone, and at least 1 item.'; return; }
+      errEl.textContent = ''; btn.disabled = true; btn.textContent = 'Starting Razorpay...';
+      try {
+        const res = await fetch('/api/fivestar/order/create-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: DATA.user_id, whatsapp_phone_id: DATA.whatsapp_phone_id, customer_name: name, customer_phone: phone, order_type, items })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Could not start checkout');
+        window.location.href = '/api/fivestar/checkout/' + encodeURIComponent(data.token);
+      } catch (e) {
+        errEl.textContent = e.message || 'Error'; btn.disabled = false; renderCartSheet();
+      }
+    }
+    renderCats(); renderMenu();
+  </script>
+</body>
+</html>`;
+    return res.status(200).type('html').send(html);
+  } catch (error) {
+    console.error('[FiveStarOrder] render error:', error);
+    return res.status(500).send('Unable to load menu right now.');
+  }
+}
+
+export async function createFiveStarOrderSession(req, res) {
+  try {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const customerName = String(req.body?.customer_name || '').trim();
+    const customerPhone = String(req.body?.customer_phone || '').trim();
+    const orderType = req.body?.order_type === 'dine-in' ? 'dine-in' : 'takeaway';
+
+    if (!rawItems.length || !customerName || !customerPhone) {
+      return res.status(400).json({ ok: false, error: 'Customer name, phone, and at least one item are required.' });
+    }
+
+    const snapshot = await fivestarMenuService.getMenuSnapshot(true);
+    if (snapshot?.store_open === false) {
+      return res.status(409).json({ ok: false, error: snapshot.message || 'Restaurant is currently closed.' });
+    }
+
+    const verifiedItems = [];
+    for (const raw of rawItems) {
+      const resolved = await fivestarMenuService.resolveSelectedItem(snapshot, raw?.id);
+      if (!resolved.item_is_valid) continue;
+      verifiedItems.push({
+        id: resolved.selected_item_id,
+        name: resolved.selected_item,
+        price: Number(resolved.item_price) || 0,
+        quantity: Math.max(1, parseInt(String(raw?.quantity || '1'), 10) || 1),
+        image_url: resolved.item_image_url || ''
+      });
+    }
+
+    if (!verifiedItems.length) {
+      return res.status(400).json({ ok: false, error: 'Selected items are currently unavailable.' });
+    }
+
+    let userId = String(req.body?.user_id || '').trim();
+    let whatsappPhoneId = String(req.body?.whatsapp_phone_id || '').trim();
+    if (!userId || !whatsappPhoneId) {
+      const fallbackPhone = await WhatsappPhoneNumber.findOne({ phone_number_id: '1415694178296038', deleted_at: null }).lean();
+      if (fallbackPhone) {
+        userId = userId || String(fallbackPhone.user_id);
+        whatsappPhoneId = whatsappPhoneId || String(fallbackPhone._id);
+      }
+    }
+
+    const cartState = fivestarMenuService.formatCartSummary(verifiedItems);
+    const totalNum = Number(cartState.order_total) || 0;
+    const token = crypto.randomBytes(16).toString('hex');
+
+    await FiveStarCheckoutSession.create({
+      token,
+      user_id: userId,
+      whatsapp_phone_id: whatsappPhoneId || undefined,
+      customer_phone: customerPhone,
+      customer_name: customerName,
+      order_type: orderType,
+      items: cartState.cart_items,
+      subtotal: totalNum,
+      total: totalNum,
+      status: 'pending_payment'
+    });
+
+    return res.json({ ok: true, token });
+  } catch (error) {
+    console.error('[FiveStarOrder] create-session error:', error);
+    return res.status(500).json({ ok: false, error: error.message || 'Failed to create checkout session.' });
   }
 }
