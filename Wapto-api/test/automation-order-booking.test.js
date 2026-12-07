@@ -1140,10 +1140,13 @@ test('Five Star No-AI Order Booking flow: deterministic concierge, full dynamic 
       json(val) { out.body = val; return this; }
     };
   }
-  await renderFiveStarOrderMenuByCode({ params: { code: shortCode }, query: {} }, shortRouteRes);
+  const shortRouteReq = { params: { code: shortCode } };
+  Object.defineProperty(shortRouteReq, 'query', { get: () => ({}) });
+  await renderFiveStarOrderMenuByCode(shortRouteReq, shortRouteRes);
   assert.strictEqual(shortRouteRes.out.statusCode, 200);
   assert.ok(shortRouteRes.out.body.includes('Peri Peri Grill'));
   assert.ok(shortRouteRes.out.body.includes('919876543210'));
+  assert.ok(shortRouteRes.out.body.includes('"name":"Fries & Pepsi"'));
 
   // 3b-ii. Verify hosted checkout page + visual menu order route & payment gate
   const checkoutToken = checkoutMsg.buttonParams.url.split('/').pop();

@@ -518,12 +518,11 @@ export async function renderFiveStarOrderMenuByCode(req, res) {
     }
     const botSession = await FiveStarBotSession.findOne({ short_code: code }).lean();
     if (botSession) {
-      req.query = {
-        ...req.query,
+      return renderFiveStarOrderMenuPage(req, res, {
         u: String(botSession.user_id || ''),
         p: String(botSession.whatsapp_phone_id || ''),
         c: String(botSession.customer_phone || '')
-      };
+      });
     }
     return renderFiveStarOrderMenuPage(req, res);
   } catch (error) {
@@ -532,14 +531,15 @@ export async function renderFiveStarOrderMenuByCode(req, res) {
   }
 }
 
-export async function renderFiveStarOrderMenuPage(req, res) {
+export async function renderFiveStarOrderMenuPage(req, res, overrides = {}) {
   try {
     const snapshot = await fivestarMenuService.getMenuSnapshot();
     const recsIds = new Set(fivestarMenuService.getRecommendedItems(snapshot, 8).map((i) => i.id));
-    const userId = String(req.query.u || '').trim();
-    const phoneId = String(req.query.p || '').trim();
-    const customerPhone = String(req.query.c || '').trim();
+    const userId = String(overrides.u ?? req.query?.u ?? '').trim();
+    const phoneId = String(overrides.p ?? req.query?.p ?? '').trim();
+    const customerPhone = String(overrides.c ?? req.query?.c ?? '').trim();
 
+    const isWebImg = (val) => Boolean(val && (val.startsWith('/uploads/') || /^https?:\/\//i.test(val)));
     const itemsPayload = await Promise.all(
       (snapshot.items || []).map(async (it) => {
         const imgUrl = await fivestarMenuService.resolveItemImageUrl(it);
@@ -552,13 +552,12 @@ export async function renderFiveStarOrderMenuPage(req, res) {
           category_name: it.category_name,
           isBestseller: recsIds.has(it.id),
           isVeg: Boolean(it.isVeg),
-          image: imgUrl && imgUrl.startsWith('/uploads/') ? imgUrl : ''
+          image: isWebImg(imgUrl) ? imgUrl : ''
         };
       })
     );
 
-    const rawAddon = fivestarMenuService.pickAddonSuggestion(snapshot, '');
-    const addonImg = rawAddon ? await fivestarMenuService.resolveItemImageUrl(rawAddon) : '';
+    const addonPayload = await fivestarMenuService.pickAddonSuggestion(snapshot, '');
     const bootstrapData = {
       store_open: snapshot.store_open !== false,
       status_text: snapshot.status_text || 'Open Now',
@@ -568,12 +567,12 @@ export async function renderFiveStarOrderMenuPage(req, res) {
       customer_phone: customerPhone,
       categories: snapshot.categories || [],
       items: itemsPayload,
-      addon_item: rawAddon
+      addon_item: addonPayload?.has_addon_suggestion
         ? {
-            id: rawAddon.id,
-            name: rawAddon.name,
-            price: Number(rawAddon.price) || 0,
-            image: addonImg && addonImg.startsWith('/uploads/') ? addonImg : ''
+            id: addonPayload.addon_id,
+            name: addonPayload.addon_name,
+            price: Number(addonPayload.addon_price) || 0,
+            image: isWebImg(addonPayload.addon_image_url) ? addonPayload.addon_image_url : ''
           }
         : null
     };
