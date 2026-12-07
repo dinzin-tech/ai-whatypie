@@ -557,7 +557,7 @@ export default class BusinessAPIProvider extends BaseProvider {
 
 
     let contact = null;
-    if (!params.fromCampaignSystem) {
+    if (!params.fromCampaignSystem && !params.contactId) {
       const normalizedRecipient = normalizeStoredPhone(recipientNumber);
       const phoneCandidates = [
         ...new Set([

@@ -12,6 +12,43 @@ import { v4 as uuidv4 } from 'uuid';
 import { normalizeStoredPhone } from './phone-normalization.js';
 
 
+const FIVE_STAR_FLOW_NAME_CONST = 'Five Star WhatsApp Order Booking (No-AI)';
+const PHONE_TARGET_CACHE = new Map();
+const PHONE_TARGET_TTL_MS = 60 * 1000;
+
+function resolveFiveStarJumpTarget(interactiveId, waitingNodeId = '', hasCartItems = false) {
+  const id = String(interactiveId || '').trim();
+  if (!id) return null;
+
+  if ((id === 'mode_menu' || id === 'cart_add_more' || id === 'back_to_categories') &&
+      !['wait_mode', 'wait_cart_action', 'wait_item'].includes(waitingNodeId)) {
+    return { nodeId: 'custom_load_categories' };
+  }
+  if ((id === 'mode_recs' || id === 'cat_recs') &&
+      !['wait_mode', 'wait_cat'].includes(waitingNodeId)) {
+    return { nodeId: 'custom_load_recs' };
+  }
+  if (id === 'mode_track' && waitingNodeId !== 'wait_mode') {
+    return { nodeId: 'api_track_order' };
+  }
+  if (id === 'cart_clear' && waitingNodeId !== 'wait_cart_action') {
+    return { nodeId: 'custom_clear_cart' };
+  }
+  if (id === 'cart_checkout' && waitingNodeId !== 'wait_cart_action') {
+    return { nodeId: hasCartItems ? 'msg_ask_order_type' : 'custom_load_categories' };
+  }
+  if (
+    id.startsWith('cat_') &&
+    id !== 'cat_page_next' &&
+    id !== 'cat_page_prev' &&
+    id !== 'cat_recs' &&
+    waitingNodeId !== 'wait_cat'
+  ) {
+    return { nodeId: 'custom_load_items', categoryId: id };
+  }
+  return null;
+}
+
 class AutomationEngine {
   constructor() {
     this.runningExecutions = new Map();
@@ -317,7 +354,14 @@ class AutomationEngine {
 
       if (waitingExecution && !isDifferentPhoneWaiting) {
         console.log(`Found waiting execution ${waitingExecution._id} for ${senderNumber}. Checking timeout & resuming...`);
-        const flow = await AutomationFlow.findById(waitingExecution.flow_id).populate('user_id').lean();
+        const waitFlowId = waitingExecution.flow_id?.toString?.();
+        let flow = waitFlowId ? automationCache.getFlow(waitFlowId) : null;
+        if (!flow || (waitFlowId && String(flow._id) !== waitFlowId)) {
+          flow = await AutomationFlow.findById(waitingExecution.flow_id).populate('user_id').lean();
+          if (flow && waitFlowId) {
+            automationCache.setFlow(waitFlowId, flow);
+          }
+        }
         if (!flow) {
           await AutomationExecution.findByIdAndUpdate(waitingExecution._id, {
             status: 'failed',
@@ -333,7 +377,7 @@ class AutomationEngine {
           const normalizedCmd = typeof message === 'string' ? message.trim().toLowerCase() : '';
           const waitingNode = (flow.nodes || []).find((n) => n.id === waitingExecution.waiting_for_node_id);
           const waitingVar = waitingNode?.parameters?.variable_name || '';
-          const isFiveStarFlow = flow.name === 'Five Star WhatsApp Order Booking (No-AI)';
+          const isFiveStarFlow = flow.name === FIVE_STAR_FLOW_NAME_CONST;
           const alwaysResetCmds = new Set(['menu', 'restart', 'start', 'reset']);
           const nonNameResetCmds = new Set(['hi', 'hello', 'hlo', 'hii', 'hey']);
 
@@ -352,7 +396,28 @@ class AutomationEngine {
               error: `Restarted by user keyword: ${normalizedCmd}`
             });
           } else {
-            return await this.resumeExecution(flow, waitingExecution, eventData, normalizedMessagePayload);
+            let executionToResume = waitingExecution;
+            if (isFiveStarFlow && eventData.interactive_id) {
+              const hasCartItems = Array.isArray(waitingExecution.input_data?.cart_items) &&
+                waitingExecution.input_data.cart_items.length > 0;
+              const jump = resolveFiveStarJumpTarget(
+                eventData.interactive_id,
+                waitingExecution.waiting_for_node_id,
+                hasCartItems
+              );
+              if (jump?.nodeId && (flow.nodes || []).some((n) => n.id === jump.nodeId)) {
+                console.log(`[FiveStar] Out-of-order interactive button ${eventData.interactive_id} at ${waitingExecution.waiting_for_node_id}; jumping to ${jump.nodeId}.`);
+                executionToResume = {
+                  ...waitingExecution,
+                  next_node_id: jump.nodeId,
+                  input_data: {
+                    ...(waitingExecution.input_data || {}),
+                    ...(jump.categoryId ? { selected_category_id: jump.categoryId } : {})
+                  }
+                };
+              }
+            }
+            return await this.resumeExecution(flow, executionToResume, eventData, normalizedMessagePayload);
           }
         }
       }
@@ -372,7 +437,30 @@ class AutomationEngine {
           console.log(`Checking conditions for flow:`, flow.name);
           const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
           console.log(`Should execute flow: ${shouldExecute}`);
-          if (shouldExecute) {
+          let jumpStart = null;
+          if (!shouldExecute && flow.name === FIVE_STAR_FLOW_NAME_CONST && eventData.interactive_id) {
+            const phoneOnlyTriggers = (flow.triggers || []).filter(t => t.event_type === 'message_received').map(t => ({
+              ...t,
+              conditions: Array.isArray(t.conditions)
+                ? t.conditions.filter(c => c.field === 'whatsappPhoneNumberId')
+                : t.conditions
+            }));
+            const phoneMatched = this.checkMessageTriggerConditions(
+              { ...flow, triggers: phoneOnlyTriggers },
+              message,
+              senderNumber,
+              recipientNumber,
+              messageType,
+              null,
+              eventData,
+              normalizedMessagePayload
+            );
+            if (phoneMatched) {
+              jumpStart = resolveFiveStarJumpTarget(eventData.interactive_id, '', false);
+            }
+          }
+
+          if (shouldExecute || (jumpStart && (flow.nodes || []).some(n => n.id === jumpStart.nodeId))) {
             console.log(`Executing flow: ${flow.name} for message: ${message}`);
             await this.executeFlow(flow, {
               event_type: 'message_received',
@@ -385,6 +473,10 @@ class AutomationEngine {
               contactId: eventData.contactId || contact?._id?.toString() || null,
               contact,
               whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
+              ...(jumpStart ? {
+                __jumpNodeId: jumpStart.nodeId,
+                ...(jumpStart.categoryId ? { selected_category_id: jumpStart.categoryId } : {})
+              } : {}),
               timestamp: new Date()
             });
             break;
@@ -519,7 +611,22 @@ class AutomationEngine {
     }
     let currentData = { ...inputData };
 
-    const startNodes = this.getStartNodes(flow);
+    let jumpNode = null;
+    if (inputData.__jumpNodeId) {
+      delete currentData.__jumpNodeId;
+      jumpNode = (flow.nodes || []).find((n) => n.id === inputData.__jumpNodeId) || null;
+      if (jumpNode && flow.name === FIVE_STAR_FLOW_NAME_CONST && jumpNode.id !== 'api_track_order') {
+        const storeRes = await this.executeCustomNode({ parameters: { custom_logic: 'fivestar_check_store' } }, currentData);
+        if (storeRes?.output) {
+          currentData = { ...currentData, ...storeRes.output };
+        }
+        if (currentData.is_store_open === false) {
+          jumpNode = (flow.nodes || []).find((n) => n.id === 'msg_store_closed') || jumpNode;
+        }
+      }
+    }
+
+    const startNodes = jumpNode ? [jumpNode] : this.getStartNodes(flow);
     for (const node of startNodes) {
 
         const nodeResult = await this.executeNode(node, flow, currentData, executionLog, executionId);
@@ -1059,12 +1166,26 @@ class AutomationEngine {
   }
 
   async attachWhatsappTarget(messageParams, inputData) {
+    if (inputData.contactId && !messageParams.contactId) {
+      messageParams.contactId = inputData.contactId;
+    }
     if (inputData.whatsappPhoneNumberId) {
+      const cacheKey = String(inputData.whatsappPhoneNumberId);
+      const cached = PHONE_TARGET_CACHE.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        messageParams.whatsappPhoneNumber = cached.doc;
+        return;
+      }
+
       const whatsappPhoneNumber = await WhatsappPhoneNumber.findById(inputData.whatsappPhoneNumberId)
         .populate('waba_id')
         .lean();
 
       if (whatsappPhoneNumber && whatsappPhoneNumber.waba_id) {
+        PHONE_TARGET_CACHE.set(cacheKey, {
+          doc: whatsappPhoneNumber,
+          expiresAt: Date.now() + PHONE_TARGET_TTL_MS
+        });
         messageParams.whatsappPhoneNumber = whatsappPhoneNumber;
       }
     } else if (inputData.whatsappConnectionId) {
@@ -2734,9 +2855,10 @@ class AutomationEngine {
     const processedUrl = this.processTemplateString(url, inputData);
 
     try {
-      await unifiedWhatsAppService.sendMessage(userId, {
+      const messageParams = {
         recipientNumber: processedRecipient,
         whatsappPhoneNumberId,
+        contactId: inputData.contactId || undefined,
         messageText: processedText,
         messageType: 'interactive',
         interactiveType: 'cta_url',
@@ -2744,12 +2866,27 @@ class AutomationEngine {
           display_text: processedButtonText,
           url: processedUrl
         }
-      });
+      };
+      await this.attachWhatsappTarget(messageParams, inputData);
+      await unifiedWhatsAppService.sendMessage(userId, messageParams);
 
       return { success: true, output: inputData };
     } catch (error) {
-      console.error(`[cta_button] Error:`, error);
-      return { success: false, output: inputData, error: error.message };
+      console.error(`[cta_button] Error sending cta_url, attempting text fallback:`, error.message);
+      try {
+        const fallbackParams = {
+          recipientNumber: processedRecipient,
+          whatsappPhoneNumberId,
+          contactId: inputData.contactId || undefined,
+          messageText: `${processedText}\n\n🔗 ${processedUrl}`,
+          messageType: 'text'
+        };
+        await this.attachWhatsappTarget(fallbackParams, inputData);
+        await unifiedWhatsAppService.sendMessage(userId, fallbackParams);
+        return { success: true, output: { ...inputData, cta_fallback_text_sent: true } };
+      } catch (fallbackErr) {
+        return { success: false, output: inputData, error: fallbackErr.message || error.message };
+      }
     }
   }
 

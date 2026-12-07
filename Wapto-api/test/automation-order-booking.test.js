@@ -1252,4 +1252,32 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
     sentMessages.slice(msgCountBeforeInvalidCat).some(m => (m.messageText || '').includes('Please tap a category')),
     'Invalid category prompt should ask customer to tap a category'
   );
+
+  // 3f. Stale/ended flow button recovery via handleMessageReceived (tapping Browse Full Menu when no waiting execution exists)
+  restores.push(stubMethod(automationCache, 'getUserActiveFlows', async () => ([
+    { flow_id: 'flow_fs_cached', event_type: 'message_received' }
+  ])));
+  restores.push(stubMethod(automationCache, 'getFlow', (id) => (id === 'flow_fs_cached' ? { _id: 'flow_fs_cached', ...flowObj } : null)));
+  restores.push(stubMethod(AutomationExecution, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(Contact, 'findOne', () => makeQueryMock({ _id: 'contact_fs_6', phone_number: '919876543215' })));
+
+  const msgCountBeforeStaleBtn = sentMessages.length;
+  await automationEngine.handleMessageReceived({
+    event_type: 'message_received',
+    message: 'Browse Full Menu',
+    interactive_id: 'mode_menu',
+    senderNumber: '919876543215',
+    recipientNumber: fiveStarPhone.display_phone_number,
+    userId: fiveStarPhone.user_id._id,
+    contactId: 'contact_fs_6',
+    whatsappPhoneNumberId: fiveStarPhone._id,
+    messageType: 'interactive'
+  });
+  const staleExec = executionDb.get('fs_exec_6');
+  assert.ok(staleExec, 'Clicking Browse Full Menu with no waiting execution must start Five Star flow');
+  assert.strictEqual(staleExec.waiting_for_node_id, 'wait_cat');
+  assert.ok(
+    sentMessages.slice(msgCountBeforeStaleBtn).some(m => m.interactiveType === 'list'),
+    'Must deliver categories list immediately when clicking Browse Full Menu'
+  );
 });

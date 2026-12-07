@@ -32,6 +32,9 @@ export const handleWebhookVerification = (req, res) => {
 
 
 
+const PHONE_CONFIG_CACHE = new Map();
+const PHONE_CONFIG_TTL_MS = 60 * 1000;
+
 export const handleIncomingMessage = async (req, res, io = null, changeContext = null) => {
   try {
     console.log("WhatsApp webhook called");
@@ -47,11 +50,23 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
 
     const phoneNumberId = value.metadata?.phone_number_id;
 
-    const whatsappPhoneNumber = await WhatsappPhoneNumber.findOne({
-      phone_number_id: phoneNumberId
-    })
-      .populate('waba_id')
-      .lean();
+    let whatsappPhoneNumber = null;
+    const cachedPhoneEntry = phoneNumberId ? PHONE_CONFIG_CACHE.get(phoneNumberId) : null;
+    if (cachedPhoneEntry && cachedPhoneEntry.expiresAt > Date.now()) {
+      whatsappPhoneNumber = cachedPhoneEntry.doc;
+    } else {
+      whatsappPhoneNumber = await WhatsappPhoneNumber.findOne({
+        phone_number_id: phoneNumberId
+      })
+        .populate('waba_id')
+        .lean();
+      if (phoneNumberId && whatsappPhoneNumber && whatsappPhoneNumber.waba_id) {
+        PHONE_CONFIG_CACHE.set(phoneNumberId, {
+          doc: whatsappPhoneNumber,
+          expiresAt: Date.now() + PHONE_CONFIG_TTL_MS
+        });
+      }
+    }
 
     if (!whatsappPhoneNumber || !whatsappPhoneNumber.waba_id) {
       console.log(`WhatsApp phone number not found for phone_number_id: ${phoneNumberId}`);
@@ -167,7 +182,6 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
         }
       }
 
-      contactDoc = await Contact.findById(contactDoc._id);
       if (!contactDoc) {
         console.error(`[Webhook] Unable to find/create contact for phone ${senderPhone}`);
         continue;
