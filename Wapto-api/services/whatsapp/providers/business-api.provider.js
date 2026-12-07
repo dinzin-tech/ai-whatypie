@@ -22,6 +22,8 @@ import { normalizeStoredPhone } from '../../../utils/phone-normalization.js';
 
 const WHATSAPP_API_VERSION = 'v22.0';
 const WHATSAPP_GRAPH_API_APP_URL = 'https://graph.facebook.com';
+const LOCAL_MEDIA_ID_CACHE = new Map();
+const LOCAL_MEDIA_ID_TTL_MS = 6 * 60 * 60 * 1000;
 
 const sanitizeTemplateParamText = (val) => {
   if (val == null) return '';
@@ -645,14 +647,33 @@ export default class BusinessAPIProvider extends BaseProvider {
           absLocalPath = path.join(os.tmpdir(), 'whatypie-fivestar-menu', path.basename(cleanRel));
         }
         if (absLocalPath && fs.existsSync(absLocalPath)) {
-          const localBuffer = fs.readFileSync(absLocalPath);
-          mediaId = await uploadMediaToWhatsApp({
-            phone_number_id,
-            access_token,
-            buffer: localBuffer,
-            mime_type: file.mimetype || 'image/jpeg',
-            filename: path.basename(absLocalPath)
-          });
+          const stat = fs.statSync(absLocalPath);
+          const cacheKey = `${phone_number_id}:${absLocalPath}`;
+          const cachedEntry = LOCAL_MEDIA_ID_CACHE.get(cacheKey);
+          if (
+            cachedEntry &&
+            cachedEntry.mtimeMs === stat.mtimeMs &&
+            cachedEntry.expiresAt > Date.now()
+          ) {
+            mediaId = cachedEntry.mediaId;
+            params._cachedMediaKey = cacheKey;
+            params._cachedMediaPath = absLocalPath;
+            params._cachedMediaMime = file.mimetype || 'image/jpeg';
+          } else {
+            const localBuffer = fs.readFileSync(absLocalPath);
+            mediaId = await uploadMediaToWhatsApp({
+              phone_number_id,
+              access_token,
+              buffer: localBuffer,
+              mime_type: file.mimetype || 'image/jpeg',
+              filename: path.basename(absLocalPath)
+            });
+            LOCAL_MEDIA_ID_CACHE.set(cacheKey, {
+              mediaId,
+              mtimeMs: stat.mtimeMs,
+              expiresAt: Date.now() + LOCAL_MEDIA_ID_TTL_MS
+            });
+          }
           localFilePath = file.url;
           fileMediaUrl = null;
         } else {
@@ -729,11 +750,42 @@ export default class BusinessAPIProvider extends BaseProvider {
       };
     }
 
-    const apiResponse = await this.sendWhatsAppAPIMessage({
-      phone_number_id,
-      access_token,
-      payload: whatsappPayload
-    });
+    let apiResponse;
+    try {
+      apiResponse = await this.sendWhatsAppAPIMessage({
+        phone_number_id,
+        access_token,
+        payload: whatsappPayload
+      });
+    } catch (sendErr) {
+      if (params._cachedMediaKey && params._cachedMediaPath && fs.existsSync(params._cachedMediaPath)) {
+        LOCAL_MEDIA_ID_CACHE.delete(params._cachedMediaKey);
+        const freshStat = fs.statSync(params._cachedMediaPath);
+        const freshBuffer = fs.readFileSync(params._cachedMediaPath);
+        const freshMediaId = await uploadMediaToWhatsApp({
+          phone_number_id,
+          access_token,
+          buffer: freshBuffer,
+          mime_type: params._cachedMediaMime || 'image/jpeg',
+          filename: path.basename(params._cachedMediaPath)
+        });
+        LOCAL_MEDIA_ID_CACHE.set(params._cachedMediaKey, {
+          mediaId: freshMediaId,
+          mtimeMs: freshStat.mtimeMs,
+          expiresAt: Date.now() + LOCAL_MEDIA_ID_TTL_MS
+        });
+        if (whatsappPayload[effectiveMessageType]?.id) {
+          whatsappPayload[effectiveMessageType].id = freshMediaId;
+        }
+        apiResponse = await this.sendWhatsAppAPIMessage({
+          phone_number_id,
+          access_token,
+          payload: whatsappPayload
+        });
+      } else {
+        throw sendErr;
+      }
+    }
     const messageMeta = effectiveMessageType === 'interactive'
       ? {
         interactiveType: resolvedInteractiveType,

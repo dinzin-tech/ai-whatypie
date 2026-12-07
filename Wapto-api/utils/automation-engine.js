@@ -17,8 +17,24 @@ class AutomationEngine {
     this.runningExecutions = new Map();
     this.executionLogMap = new WeakMap();
     this.eventListeners = new Map();
+    this.senderQueues = new Map();
     this.callAIModel = callAIModel;
     this.initializeEventListeners();
+  }
+
+  enqueueSenderWork(senderKey, taskFn) {
+    const key = String(senderKey || 'default');
+    const prev = this.senderQueues.get(key) || Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(taskFn)
+      .finally(() => {
+        if (this.senderQueues.get(key) === next) {
+          this.senderQueues.delete(key);
+        }
+      });
+    this.senderQueues.set(key, next);
+    return next;
   }
 
 
@@ -228,6 +244,13 @@ class AutomationEngine {
 
 
   async handleMessageReceived(eventData) {
+    const { userId, senderNumber } = eventData || {};
+    const phoneDigits = normalizeStoredPhone(senderNumber) || String(senderNumber || 'unknown');
+    const queueKey = `${userId || 'anon'}:${phoneDigits}`;
+    return this.enqueueSenderWork(queueKey, () => this._processMessageReceived(eventData));
+  }
+
+  async _processMessageReceived(eventData) {
     try {
       console.log("=====================handleMessageReceived called", eventData);
       const { message, senderNumber, recipientNumber, userId, messageType } = eventData;
@@ -307,7 +330,30 @@ class AutomationEngine {
         } else if (await this.isWaitingExecutionExpired(flow, waitingExecution)) {
           console.log(`Waiting execution ${waitingExecution._id} timed out; allowing fresh trigger matching.`);
         } else {
-          return await this.resumeExecution(flow, waitingExecution, eventData, normalizedMessagePayload);
+          const normalizedCmd = typeof message === 'string' ? message.trim().toLowerCase() : '';
+          const waitingNode = (flow.nodes || []).find((n) => n.id === waitingExecution.waiting_for_node_id);
+          const waitingVar = waitingNode?.parameters?.variable_name || '';
+          const isFiveStarFlow = flow.name === 'Five Star WhatsApp Order Booking (No-AI)';
+          const alwaysResetCmds = new Set(['menu', 'restart', 'start', 'reset']);
+          const nonNameResetCmds = new Set(['hi', 'hello', 'hlo', 'hii', 'hey']);
+
+          if (
+            isFiveStarFlow &&
+            (alwaysResetCmds.has(normalizedCmd) ||
+              (waitingVar !== 'customer_name' && nonNameResetCmds.has(normalizedCmd)))
+          ) {
+            console.log(`[FiveStar] Reset keyword "${normalizedCmd}" received while waiting at ${waitingExecution.waiting_for_node_id}; starting fresh flow.`);
+            await AutomationExecution.findByIdAndUpdate(waitingExecution._id, {
+              status: 'cancelled',
+              waiting_for_node_id: null,
+              next_node_id: null,
+              contact_identifier: null,
+              completed_at: new Date(),
+              error: `Restarted by user keyword: ${normalizedCmd}`
+            });
+          } else {
+            return await this.resumeExecution(flow, waitingExecution, eventData, normalizedMessagePayload);
+          }
         }
       }
 
@@ -528,10 +574,10 @@ class AutomationEngine {
       if (nodeResult.status === 'waiting') {
         return { success: true, status: 'waiting', output: currentData, executionLog };
       }
-      if (nodeResult.success) {
+      if (nodeResult.success || node.parameters?.continue_on_error) {
         const updatedData = {
           ...currentData,
-          ...nodeResult.output,
+          ...(nodeResult.success ? nodeResult.output : {}),
           userId: currentData.userId || originalInputData.userId || originalInputData.user_id
         };
 
@@ -1414,6 +1460,17 @@ class AutomationEngine {
         }
       };
     } catch (error) {
+      if (node.parameters?.continue_on_error) {
+        console.warn(`[send_message] Optional node "${node.name || node.id}" failed (${error.message}); continuing flow.`);
+        return {
+          success: true,
+          output: {
+            ...inputData,
+            optional_message_failed: true,
+            optional_message_error: error.message
+          }
+        };
+      }
       return { success: false, output: inputData, error: error.message };
     }
   }
@@ -2104,22 +2161,41 @@ class AutomationEngine {
     }
 
     if (custom_logic === 'fivestar_check_store') {
-      const snapshot = await fivestarMenuService.getMenuSnapshot(Boolean(parameters?.force_refresh));
-      return {
-        success: true,
-        output: {
-          ...inputData,
-          is_store_open: snapshot.store_open,
-          store_status_text: snapshot.status_text,
-          store_status_message: snapshot.message,
-          total_categories: snapshot.categories.length,
-          total_items: snapshot.items.length,
-          cart_items: [],
-          cart_item_count: '0',
-          cart_summary: '_No items in cart_',
-          order_total: '0'
-        }
-      };
+      try {
+        const snapshot = await fivestarMenuService.getMenuSnapshot(Boolean(parameters?.force_refresh));
+        return {
+          success: true,
+          output: {
+            ...inputData,
+            is_store_open: snapshot.store_open,
+            store_status_text: snapshot.status_text,
+            store_status_message: snapshot.message,
+            total_categories: snapshot.categories.length,
+            total_items: snapshot.items.length,
+            cart_items: [],
+            cart_item_count: '0',
+            cart_summary: '_No items in cart_',
+            order_total: '0'
+          }
+        };
+      } catch (err) {
+        console.warn('[FiveStar] fivestar_check_store failed:', err.message);
+        return {
+          success: true,
+          output: {
+            ...inputData,
+            is_store_open: false,
+            store_status_text: 'Temporarily Busy',
+            store_status_message: 'Our kitchen menu service is temporarily busy. Please try again in a moment.',
+            total_categories: 0,
+            total_items: 0,
+            cart_items: [],
+            cart_item_count: '0',
+            cart_summary: '_No items in cart_',
+            order_total: '0'
+          }
+        };
+      }
     }
 
     if (custom_logic === 'fivestar_clear_cart') {
@@ -2490,65 +2566,81 @@ class AutomationEngine {
     this.runningExecutions.set(executionId, execution._id);
 
     const startTime = Date.now();
-    const nodeResult = await this.executeNode(nextNode, flow, currentData, executionLog, execution._id);
+    try {
+      const nodeResult = await this.executeNode(nextNode, flow, currentData, executionLog, execution._id);
 
-    if (nodeResult.status === 'waiting') {
-       this.runningExecutions.delete(executionId);
-       return { success: true };
-    }
-
-    let finalOutput = currentData;
-    if (nodeResult.success) {
-      finalOutput = {
-        ...currentData,
-        ...nodeResult.output
-      };
-
-      const connResult = await this.processConnectedNodes(flow, nextNode, finalOutput, executionLog, currentData, execution._id);
-      if (connResult && connResult.status === 'waiting') {
+      if (nodeResult.status === 'waiting') {
         this.runningExecutions.delete(executionId);
         return { success: true };
       }
-    } else if (nextNode.type === 'api' || nextNode.type === 'webhook') {
-      const conditionChildren = this.getConnectedNodes(flow, nextNode.id).filter(n => n.type === 'condition');
-      if (conditionChildren.length > 0) {
+
+      let finalOutput = currentData;
+      if (nodeResult.success || nextNode.parameters?.continue_on_error) {
         finalOutput = {
           ...currentData,
-          ...nodeResult.output
+          ...(nodeResult.success ? nodeResult.output : {})
         };
-        for (const condNode of conditionChildren) {
-          const condResult = await this.executeNode(condNode, flow, finalOutput, executionLog, execution._id);
-          if (condResult.status === 'waiting') {
-            this.runningExecutions.delete(executionId);
-            return { success: true };
-          }
-          if (condResult.success) {
-            const branchData = { ...finalOutput, ...condResult.output };
-            const branchResult = await this.processConnectedNodes(flow, condNode, branchData, executionLog, currentData, execution._id);
-            if (branchResult && branchResult.status === 'waiting') {
+
+        const connResult = await this.processConnectedNodes(flow, nextNode, finalOutput, executionLog, currentData, execution._id);
+        if (connResult && connResult.status === 'waiting') {
+          this.runningExecutions.delete(executionId);
+          return { success: true };
+        }
+      } else if (nextNode.type === 'api' || nextNode.type === 'webhook') {
+        const conditionChildren = this.getConnectedNodes(flow, nextNode.id).filter(n => n.type === 'condition');
+        if (conditionChildren.length > 0) {
+          finalOutput = {
+            ...currentData,
+            ...nodeResult.output
+          };
+          for (const condNode of conditionChildren) {
+            const condResult = await this.executeNode(condNode, flow, finalOutput, executionLog, execution._id);
+            if (condResult.status === 'waiting') {
               this.runningExecutions.delete(executionId);
               return { success: true };
+            }
+            if (condResult.success) {
+              const branchData = { ...finalOutput, ...condResult.output };
+              const branchResult = await this.processConnectedNodes(flow, condNode, branchData, executionLog, currentData, execution._id);
+              if (branchResult && branchResult.status === 'waiting') {
+                this.runningExecutions.delete(executionId);
+                return { success: true };
+              }
             }
           }
         }
       }
+
+      const resultStatus = nodeResult.success ? 'success' : 'failed';
+      const executionTime = Date.now() - startTime;
+
+      await AutomationExecution.findByIdAndUpdate(execution._id, {
+        status: resultStatus,
+        output_data: finalOutput,
+        execution_time: executionTime,
+        completed_at: new Date(),
+        execution_log: executionLog
+      });
+
+      await this.updateFlowStatistics(flow._id, nodeResult.success);
+      this.runningExecutions.delete(executionId);
+
+      return { success: true };
+    } catch (resumeErr) {
+      console.error(`[resumeExecution] Error resuming execution ${execution._id}:`, resumeErr);
+      await AutomationExecution.findByIdAndUpdate(execution._id, {
+        status: 'failed',
+        error: resumeErr.message,
+        waiting_for_node_id: null,
+        next_node_id: null,
+        contact_identifier: null,
+        execution_time: Date.now() - startTime,
+        completed_at: new Date(),
+        execution_log: executionLog
+      }).catch(() => {});
+      this.runningExecutions.delete(executionId);
+      return { success: false, error: resumeErr.message };
     }
-
-    const resultStatus = nodeResult.success ? 'success' : 'failed';
-    const executionTime = Date.now() - startTime;
-
-    await AutomationExecution.findByIdAndUpdate(execution._id, {
-      status: resultStatus,
-      output_data: finalOutput,
-      execution_time: executionTime,
-      completed_at: new Date(),
-      execution_log: executionLog
-    });
-
-    await this.updateFlowStatistics(flow._id, nodeResult.success);
-    this.runningExecutions.delete(executionId);
-
-    return { success: true };
   }
 
 

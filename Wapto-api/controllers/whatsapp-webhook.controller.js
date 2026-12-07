@@ -323,29 +323,34 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
         }
       }
 
-      // 7. Isolated Downstream Work (Push Notifications)
+      // 7. Isolated Downstream Work (Non-blocking Push Notifications)
       try {
         const notificationContent = content || (fileType ? `Received ${fileType}` : 'New message');
         const senderName = contactDoc.name || message.from;
-        const user = await User.findById(whatsappPhoneNumber.user_id)
+        User.findById(whatsappPhoneNumber.user_id)
           .select('player_id')
-          .lean();
-
-        if (user && user.player_id) {
-          await sendPushNotification({
-            userIds: user.player_id,
-            heading: `New message from ${senderName}`,
-            content: notificationContent.length > 100 ? notificationContent.substring(0, 97) + '...' : notificationContent,
-            data: {
-              contact_id: contactDoc._id.toString(),
-              wa_message_id: message.id,
-              sender_number: message.from,
-              type: 'incoming_message'
+          .lean()
+          .then((user) => {
+            if (user && user.player_id) {
+              return sendPushNotification({
+                userIds: user.player_id,
+                heading: `New message from ${senderName}`,
+                content: notificationContent.length > 100 ? notificationContent.substring(0, 97) + '...' : notificationContent,
+                data: {
+                  contact_id: contactDoc._id.toString(),
+                  wa_message_id: message.id,
+                  sender_number: message.from,
+                  type: 'incoming_message'
+                }
+              });
             }
+            return null;
+          })
+          .catch((pushError) => {
+            console.error('Error sending push notification:', pushError);
           });
-        }
       } catch (pushError) {
-        console.error('Error sending push notification:', pushError);
+        console.error('Error queuing push notification:', pushError);
       }
 
       // 8. Isolated Downstream Work (Interactive Appointment Questionnaires)

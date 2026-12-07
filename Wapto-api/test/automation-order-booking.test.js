@@ -1185,4 +1185,71 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   assert.ok(recsSlice.some(m => m.messageType === 'image' && m.mediaUrl.includes('grill_1.jpg')), 'Chef Specials must convert and send WebP->JPEG photo');
   const recsList = recsSlice.find(m => m.interactiveType === 'list').listParams;
   assert.ok(recsList.items.some(r => r.id === 'grill_1'), 'Chef Specials list must prioritize bestseller grill_1');
+
+  // 3d. Resilience: photo send failure does NOT break the flow (continue_on_error proceeds to list)
+  const restoreFlakySend = stubMethod(unifiedWhatsAppService, 'sendMessage', async (userId, params) => {
+    if (params.messageType === 'image') {
+      throw new Error('Simulated Meta temporary media upload error');
+    }
+    sentMessages.push(params);
+    return { provider: 'business_api', messageId: `msg_${sentMessages.length}` };
+  });
+  restores.push(restoreFlakySend);
+
+  const msgCountBeforeFlaky = sentMessages.length;
+  await automationEngine.executeFlow(flowObj, {
+    event_type: 'message_received',
+    message: 'menu',
+    senderNumber: '919876543213',
+    userId: fiveStarPhone.user_id._id,
+    contactId: 'contact_fs_4',
+    whatsappPhoneNumberId: fiveStarPhone._id
+  });
+  let flakyExec = executionDb.get('fs_exec_4');
+  await automationEngine.resumeExecution(
+    flowObj,
+    flakyExec,
+    { message: "Chef's Specials", interactive_id: 'mode_recs' },
+    { messageContext: { text: { body: "Chef's Specials" } } }
+  );
+  flakyExec = executionDb.get('fs_exec_4');
+  assert.strictEqual(flakyExec.waiting_for_node_id, 'wait_item', 'Flow must continue cleanly to wait_item even if photo send fails');
+  assert.ok(
+    sentMessages.slice(msgCountBeforeFlaky).some(m => m.interactiveType === 'list'),
+    'Recommendations list must still be delivered when optional preview photo fails'
+  );
+  restoreFlakySend();
+
+  // 3e. Invalid category text re-prompts categories gently instead of sending an empty broken list
+  await automationEngine.executeFlow(flowObj, {
+    event_type: 'message_received',
+    message: 'hi',
+    senderNumber: '919876543214',
+    userId: fiveStarPhone.user_id._id,
+    contactId: 'contact_fs_5',
+    whatsappPhoneNumberId: fiveStarPhone._id
+  });
+  let invalidCatExec = executionDb.get('fs_exec_5');
+  await automationEngine.resumeExecution(
+    flowObj,
+    invalidCatExec,
+    { message: 'Browse Full Menu', interactive_id: 'mode_menu' },
+    { messageContext: { text: { body: 'Browse Full Menu' } } }
+  );
+  invalidCatExec = executionDb.get('fs_exec_5');
+  assert.strictEqual(invalidCatExec.waiting_for_node_id, 'wait_cat');
+
+  const msgCountBeforeInvalidCat = sentMessages.length;
+  await automationEngine.resumeExecution(
+    flowObj,
+    invalidCatExec,
+    { message: 'random typed text', interactive_id: null },
+    { messageContext: { text: { body: 'random typed text' } } }
+  );
+  invalidCatExec = executionDb.get('fs_exec_5');
+  assert.strictEqual(invalidCatExec.waiting_for_node_id, 'wait_cat', 'Invalid category input must loop cleanly back to wait_cat');
+  assert.ok(
+    sentMessages.slice(msgCountBeforeInvalidCat).some(m => (m.messageText || '').includes('Please tap a category')),
+    'Invalid category prompt should ask customer to tap a category'
+  );
 });

@@ -256,7 +256,24 @@ app.get("/short_link/wp/:code", redirectShortLink);
 
 app.get("/webhook/whatsapp", handleWebhookVerification);
 
-app.post("/webhook/whatsapp", async (req, res) => {
+const webhookSenderQueues = new Map();
+
+function enqueueWebhookWork(senderKey, taskFn) {
+  const key = String(senderKey || 'default');
+  const prev = webhookSenderQueues.get(key) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(taskFn)
+    .finally(() => {
+      if (webhookSenderQueues.get(key) === next) {
+        webhookSenderQueues.delete(key);
+      }
+    });
+  webhookSenderQueues.set(key, next);
+  return next;
+}
+
+app.post("/webhook/whatsapp", (req, res) => {
   const io = app.get("io");
   const entries = req.body?.entry;
 
@@ -265,7 +282,10 @@ app.post("/webhook/whatsapp", async (req, res) => {
     return res.sendStatus(200);
   }
 
-  try {
+  // Acknowledge Meta immediately (<50ms) to prevent webhook timeouts and duplicate retries.
+  res.sendStatus(200);
+
+  setImmediate(() => {
     for (const entry of entries) {
       const changes = entry?.changes;
       if (!Array.isArray(changes)) continue;
@@ -280,7 +300,12 @@ app.post("/webhook/whatsapp", async (req, res) => {
         }
 
         if (Array.isArray(value.statuses) && value.statuses.length > 0) {
-          await handleStatusUpdateOriginal(req, res, io, change);
+          const statusKey = `status:${value.metadata?.phone_number_id || ''}:${value.statuses[0]?.recipient_id || ''}`;
+          enqueueWebhookWork(statusKey, () =>
+            handleStatusUpdateOriginal(req, null, io, change).catch((err) => {
+              console.error("Error in async status webhook:", err);
+            })
+          );
         }
 
         if (Array.isArray(value.messages) && value.messages.length > 0) {
@@ -292,9 +317,15 @@ app.post("/webhook/whatsapp", async (req, res) => {
                 value.metadata?.phone_number_id,
                 firstCallMsg.from
               );
-            });
+            }).catch((err) => console.error("Error in incoming call handler:", err));
           }
-          await handleIncomingMessageOriginal(req, res, io, change);
+          const senderDigits = String(value.messages[0]?.from || '').replace(/\D/g, '') || 'unknown';
+          const msgKey = `msg:${value.metadata?.phone_number_id || ''}:${senderDigits}`;
+          enqueueWebhookWork(msgKey, () =>
+            handleIncomingMessageOriginal(req, null, io, change).catch((err) => {
+              console.error("Error in async message webhook:", err);
+            })
+          );
         } else if (change?.field === "calls") {
           import("./services/whatsapp/call-automation.service.js").then((m) => {
             const callData = value.calls?.[0];
@@ -306,20 +337,11 @@ app.post("/webhook/whatsapp", async (req, res) => {
                 value.metadata?.phone_number_id
               );
             }
-          });
+          }).catch((err) => console.error("Error in call webhook:", err));
         }
       }
     }
-
-    if (!res.headersSent) {
-      return res.sendStatus(200);
-    }
-  } catch (err) {
-    console.error("Error in webhook processing loop:", err);
-    if (!res.headersSent) {
-      return res.sendStatus(200);
-    }
-  }
+  });
 });
 
 

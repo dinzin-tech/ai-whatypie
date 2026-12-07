@@ -3,12 +3,16 @@ import os from 'os';
 import path from 'path';
 
 const FIVESTAR_API_BASE = 'https://fivestarnelamangala.in/dashboard/api.php';
-const MENU_CACHE_TTL_MS = 2 * 60 * 1000;
+const MENU_CACHE_TTL_MS = 5 * 60 * 1000;
+const STALE_CACHE_MAX_MS = 30 * 60 * 1000;
+const POS_FETCH_TIMEOUT_MS = 6500;
 const MENU_MEDIA_DIR = path.join(process.cwd(), 'uploads', 'fivestar-menu');
 const FALLBACK_MEDIA_DIR = path.join(os.tmpdir(), 'whatypie-fivestar-menu');
 
 let cachedMenu = null;
 let cachedAt = 0;
+let refreshInFlight = null;
+let prewarmInFlight = false;
 let sharpLoaderPromise = null;
 
 async function getSharp() {
@@ -48,6 +52,7 @@ class FiveStarMenuService {
   clearCache() {
     cachedMenu = null;
     cachedAt = 0;
+    refreshInFlight = null;
   }
 
   async resolveItemImageUrl(item) {
@@ -126,90 +131,136 @@ class FiveStarMenuService {
     }
   }
 
+  async _fetchAndCacheMenuSnapshot() {
+    if (refreshInFlight) {
+      return refreshInFlight;
+    }
+
+    refreshInFlight = (async () => {
+      const response = await fetch(`${FIVESTAR_API_BASE}?action=menu`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(POS_FETCH_TIMEOUT_MS)
+      });
+
+      if (!response.ok) {
+        throw new Error(`POS menu API returned HTTP ${response.status}`);
+      }
+
+      const raw = await response.json();
+
+      const rawItems = Array.isArray(raw?.items) ? raw.items : [];
+      const inStockItems = rawItems
+        .filter((it) => it && it.is_active !== false && it.stock_status !== 'out_of_stock')
+        .map((it) => ({
+          id: String(it.id),
+          name: String(it.name || 'Item').trim(),
+          description: String(it.description || '').trim(),
+          price: Number(it.price) || 0,
+          category_id: String(it.category_id || it.category || 'other'),
+          category_slug: String(it.category || ''),
+          category_name: String(it.category_name || it.category || 'Menu').trim(),
+          isBestseller: Boolean(it.isBestseller),
+          isVeg: Boolean(it.isVeg),
+          spiceLevel: it.spiceLevel || null,
+          image: it.image || it.image_url || ''
+        }));
+
+      const categoriesRaw = Array.isArray(raw?.categories) ? raw.categories : [];
+      const countByCatId = {};
+      for (const item of inStockItems) {
+        countByCatId[item.category_id] = (countByCatId[item.category_id] || 0) + 1;
+      }
+
+      const categories = categoriesRaw
+        .map((c) => ({
+          id: String(c.id),
+          name: String(c.name || 'Category').trim(),
+          slug: String(c.slug || ''),
+          description: String(c.description || '').trim(),
+          sort_order: Number(c.sort_order) || 0,
+          item_count: countByCatId[String(c.id)] || 0
+        }))
+        .filter((c) => c.item_count > 0)
+        .sort((a, b) => a.sort_order - b.sort_order);
+
+      // Fallback if categories array was omitted in API response
+      if (categories.length === 0 && inStockItems.length > 0) {
+        const seen = new Map();
+        for (const item of inStockItems) {
+          if (!seen.has(item.category_id)) {
+            seen.set(item.category_id, {
+              id: item.category_id,
+              name: item.category_name,
+              slug: item.category_slug,
+              description: '',
+              sort_order: seen.size,
+              item_count: countByCatId[item.category_id] || 0
+            });
+          }
+        }
+        categories.push(...seen.values());
+      }
+
+      const snapshot = {
+        ok: Boolean(raw?.ok ?? true),
+        store_open: Boolean(raw?.store_open),
+        pos_online: Boolean(raw?.pos_online),
+        status_text: raw?.status_text || (raw?.store_open ? 'Open Now' : 'Closed'),
+        message: raw?.message || '',
+        store_name: raw?.store_name || 'Five Star Chicken Restaurant',
+        payment_config: raw?.payment_config || null,
+        categories,
+        items: inStockItems
+      };
+
+      cachedMenu = snapshot;
+      cachedAt = Date.now();
+      this.prewarmMenuImages(snapshot).catch(() => {});
+      return snapshot;
+    })().finally(() => {
+      refreshInFlight = null;
+    });
+
+    return refreshInFlight;
+  }
+
+  async prewarmMenuImages(snapshot) {
+    if (prewarmInFlight || !snapshot?.items?.length) return;
+    prewarmInFlight = true;
+    try {
+      const itemsWithImages = snapshot.items.filter((it) => it.image).slice(0, 24);
+      for (let i = 0; i < itemsWithImages.length; i += 4) {
+        const chunk = itemsWithImages.slice(i, i + 4);
+        await Promise.all(chunk.map((it) => this.resolveItemImageUrl(it).catch(() => '')));
+      }
+    } finally {
+      prewarmInFlight = false;
+    }
+  }
+
   async getMenuSnapshot(forceRefresh = false) {
-    if (!forceRefresh && cachedMenu && Date.now() - cachedAt < MENU_CACHE_TTL_MS) {
+    const ageMs = cachedMenu ? Date.now() - cachedAt : Infinity;
+
+    if (!forceRefresh && cachedMenu && ageMs < MENU_CACHE_TTL_MS) {
       return cachedMenu;
     }
 
-    const response = await fetch(`${FIVESTAR_API_BASE}?action=menu`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(15000)
-    });
-
-    if (!response.ok) {
-      throw new Error(`POS menu API returned HTTP ${response.status}`);
+    if (!forceRefresh && cachedMenu && ageMs < STALE_CACHE_MAX_MS) {
+      this._fetchAndCacheMenuSnapshot().catch((err) => {
+        console.warn('[FiveStarMenu] Background refresh failed (serving stale cache):', err.message);
+      });
+      return cachedMenu;
     }
 
-    const raw = await response.json();
-
-    const rawItems = Array.isArray(raw?.items) ? raw.items : [];
-    const inStockItems = rawItems
-      .filter((it) => it && it.is_active !== false && it.stock_status !== 'out_of_stock')
-      .map((it) => ({
-        id: String(it.id),
-        name: String(it.name || 'Item').trim(),
-        description: String(it.description || '').trim(),
-        price: Number(it.price) || 0,
-        category_id: String(it.category_id || it.category || 'other'),
-        category_slug: String(it.category || ''),
-        category_name: String(it.category_name || it.category || 'Menu').trim(),
-        isBestseller: Boolean(it.isBestseller),
-        isVeg: Boolean(it.isVeg),
-        spiceLevel: it.spiceLevel || null,
-        image: it.image || it.image_url || ''
-      }));
-
-    const categoriesRaw = Array.isArray(raw?.categories) ? raw.categories : [];
-    const countByCatId = {};
-    for (const item of inStockItems) {
-      countByCatId[item.category_id] = (countByCatId[item.category_id] || 0) + 1;
-    }
-
-    const categories = categoriesRaw
-      .map((c) => ({
-        id: String(c.id),
-        name: String(c.name || 'Category').trim(),
-        slug: String(c.slug || ''),
-        description: String(c.description || '').trim(),
-        sort_order: Number(c.sort_order) || 0,
-        item_count: countByCatId[String(c.id)] || 0
-      }))
-      .filter((c) => c.item_count > 0)
-      .sort((a, b) => a.sort_order - b.sort_order);
-
-    // Fallback if categories array was omitted in API response
-    if (categories.length === 0 && inStockItems.length > 0) {
-      const seen = new Map();
-      for (const item of inStockItems) {
-        if (!seen.has(item.category_id)) {
-          seen.set(item.category_id, {
-            id: item.category_id,
-            name: item.category_name,
-            slug: item.category_slug,
-            description: '',
-            sort_order: seen.size,
-            item_count: countByCatId[item.category_id] || 0
-          });
-        }
+    try {
+      return await this._fetchAndCacheMenuSnapshot();
+    } catch (err) {
+      if (cachedMenu && ageMs < STALE_CACHE_MAX_MS) {
+        console.warn('[FiveStarMenu] POS fetch failed, using recent cache:', err.message);
+        return cachedMenu;
       }
-      categories.push(...seen.values());
+      throw err;
     }
-
-    const snapshot = {
-      ok: Boolean(raw?.ok ?? true),
-      store_open: Boolean(raw?.store_open),
-      pos_online: Boolean(raw?.pos_online),
-      status_text: raw?.status_text || (raw?.store_open ? 'Open Now' : 'Closed'),
-      message: raw?.message || '',
-      store_name: raw?.store_name || 'Five Star Chicken Restaurant',
-      payment_config: raw?.payment_config || null,
-      categories,
-      items: inStockItems
-    };
-
-    cachedMenu = snapshot;
-    cachedAt = Date.now();
-    return snapshot;
   }
 
   getRecommendedItems(snapshot, limit = 8) {
@@ -398,6 +449,7 @@ class FiveStarMenuService {
       `\n\nTap *Choose Item* below to select.`;
 
     return {
+      category_is_valid: Boolean(category || items.length > 0),
       selected_category_id: cleanCatId,
       selected_category_name: catName,
       item_page: safePage,

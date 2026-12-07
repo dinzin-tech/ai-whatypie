@@ -260,6 +260,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       position: { x: 1850, y: 180 },
       parameters: {
         nodeType: 'media_message',
+        continue_on_error: true,
         recipient: '{{senderNumber}}',
         media_url: '{{recs_preview_image}}',
         message: '{{recs_preview_caption}}',
@@ -432,6 +433,36 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       }
     },
     {
+      id: 'cond_cat_valid',
+      type: 'condition',
+      name: 'Is Valid Category?',
+      position: { x: 2420, y: 420 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_cat_valid',
+            field: 'category_is_valid',
+            operator: 'equals',
+            value: true,
+            sourceHandle: 'h_cat_valid'
+          }
+        ],
+        no_match_handle: 'no_match'
+      }
+    },
+    {
+      id: 'msg_invalid_cat',
+      type: 'send_message',
+      name: 'Prompt Valid Category Selection',
+      position: { x: 2420, y: 240 },
+      parameters: {
+        nodeType: 'text_message',
+        recipient: '{{senderNumber}}',
+        message: 'Please tap a category from the list below:',
+        message_template: 'Please tap a category from the list below:'
+      }
+    },
+    {
       id: 'cond_cat_photo',
       type: 'condition',
       name: 'Has Category Photo?',
@@ -456,6 +487,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       position: { x: 2720, y: 360 },
       parameters: {
         nodeType: 'media_message',
+        continue_on_error: true,
         recipient: '{{senderNumber}}',
         media_url: '{{category_preview_image}}',
         message: '📸 *{{selected_category_name}}* — Preview',
@@ -598,6 +630,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       position: { x: 4120, y: 260 },
       parameters: {
         nodeType: 'media_message',
+        continue_on_error: true,
         recipient: '{{senderNumber}}',
         media_url: '{{item_image_url}}',
         message: '🍗 *{{selected_item}}* — ₹{{item_price}}\n{{item_description}}',
@@ -696,6 +729,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       position: { x: 5320, y: 200 },
       parameters: {
         nodeType: 'media_message',
+        continue_on_error: true,
         recipient: '{{senderNumber}}',
         media_url: '{{addon_image_url}}',
         message: '{{addon_prompt_text}}',
@@ -1067,8 +1101,11 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_cat_prev', 'cond_cat_choice', 'custom_load_categories_prev', 'h_cat_prev', 'tgt'),
     conn('e_cat_selected', 'cond_cat_choice', 'custom_load_items', 'no_match', 'tgt'),
 
-    // Category items + photo + pagination
-    conn('e_items_photo_cond', 'custom_load_items', 'cond_cat_photo'),
+    // Category items + validation + photo + pagination
+    conn('e_items_valid_cond', 'custom_load_items', 'cond_cat_valid'),
+    conn('e_items_valid_yes', 'cond_cat_valid', 'cond_cat_photo', 'h_cat_valid', 'tgt'),
+    conn('e_items_valid_no', 'cond_cat_valid', 'msg_invalid_cat', 'no_match', 'tgt'),
+    conn('e_invalid_cat_reload', 'msg_invalid_cat', 'custom_load_categories'),
     conn('e_items_next_photo_cond', 'custom_load_items_next', 'cond_cat_photo'),
     conn('e_items_prev_photo_cond', 'custom_load_items_prev', 'cond_cat_photo'),
     conn('e_cat_has_photo', 'cond_cat_photo', 'msg_cat_photo', 'h_has_cat_photo', 'tgt'),
@@ -1130,7 +1167,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_checkout_cta', 'custom_prepare_checkout', 'cta_payment_checkout'),
     conn('e_confirm_restart', 'cond_confirm', 'custom_load_categories', 'h_restart_order', 'tgt'),
     conn('e_confirm_cancel', 'cond_confirm', 'msg_order_cancelled', 'h_cancel_order', 'tgt'),
-    conn('e_confirm_cancel_def', 'cond_confirm', 'msg_order_cancelled', 'no_match', 'tgt')
+    conn('e_confirm_reprompt_def', 'cond_confirm', 'msg_confirm_order', 'no_match', 'tgt')
   ];
 
   return {
