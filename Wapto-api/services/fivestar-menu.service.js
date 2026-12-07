@@ -202,6 +202,7 @@ class FiveStarMenuService {
       status_text: raw?.status_text || (raw?.store_open ? 'Open Now' : 'Closed'),
       message: raw?.message || '',
       store_name: raw?.store_name || 'Five Star Chicken Restaurant',
+      payment_config: raw?.payment_config || null,
       categories,
       items: inStockItems
     };
@@ -460,6 +461,79 @@ class FiveStarMenuService {
         `🍟 *Recommended Add-On!*\n\nPair your order with *${preferred.name}* for just *₹${preferred.price}*` +
         (preferred.description ? `\n_${preferred.description}_` : '')
     };
+  }
+
+  normalizeCartItems(rawCart = []) {
+    if (!Array.isArray(rawCart)) return [];
+    const byId = new Map();
+    for (const raw of rawCart) {
+      const id = String(raw?.id || '').trim();
+      const name = String(raw?.name || '').trim();
+      const price = Math.max(0, Number(raw?.price) || 0);
+      const quantity = Math.max(1, parseInt(raw?.quantity, 10) || 1);
+      if (!id || !name) continue;
+      if (byId.has(id)) {
+        const prev = byId.get(id);
+        prev.quantity += quantity;
+        if (!prev.image_url && raw?.image_url) {
+          prev.image_url = String(raw.image_url);
+        }
+      } else {
+        byId.set(id, {
+          id,
+          name,
+          price,
+          quantity,
+          image_url: String(raw?.image_url || '')
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }
+
+  formatCartSummary(cartItems = []) {
+    const normalized = this.normalizeCartItems(cartItems);
+    let total = 0;
+    let totalCount = 0;
+    const lines = [];
+
+    normalized.forEach((item, idx) => {
+      const lineTotal = item.price * item.quantity;
+      total += lineTotal;
+      totalCount += item.quantity;
+      lines.push(`${idx + 1}. *${item.name}* × ${item.quantity} — ₹${lineTotal}`);
+    });
+
+    // Keep within WhatsApp interactive body limits if someone adds many dishes
+    let summary = '';
+    for (let i = 0; i < lines.length; i++) {
+      const candidate = summary ? `${summary}\n${lines[i]}` : lines[i];
+      if (candidate.length > 560) {
+        const remaining = lines.length - i;
+        summary += `\n_...and ${remaining} more item${remaining > 1 ? 's' : ''} (shown on checkout page)_`;
+        break;
+      }
+      summary = candidate;
+    }
+
+    return {
+      cart_items: normalized,
+      cart_item_count: String(totalCount),
+      cart_summary: summary || '_No items in cart_',
+      order_total: String(total)
+    };
+  }
+
+  mergeCartItems(existingCart = [], primaryItem = null, addonItem = null) {
+    const merged = this.normalizeCartItems(existingCart);
+    const additions = [];
+    if (primaryItem && primaryItem.id && primaryItem.name) {
+      additions.push(primaryItem);
+    }
+    if (addonItem && addonItem.id && addonItem.name) {
+      additions.push(addonItem);
+    }
+    return this.formatCartSummary([...merged, ...additions]);
   }
 }
 

@@ -14,6 +14,11 @@ const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.
 const { getAvailableNodeTypes } = await import('../controllers/automation.controller.js');
 const { default: fivestarMenuService } = await import('../services/fivestar-menu.service.js');
 const {
+  renderFiveStarCheckoutPage,
+  initFiveStarCheckoutPayment,
+  completeFiveStarCheckoutPayment
+} = await import('../controllers/fivestar-checkout.controller.js');
+const {
   buildFiveStarOrderFlow,
   FIVE_STAR_FLOW_NAME,
   resolveFiveStarPhone
@@ -36,7 +41,9 @@ const {
   WabaConfiguration,
   ChatAssignment,
   WorkingHours,
-  MessageBot
+  MessageBot,
+  FiveStarCheckoutSession,
+  PaymentGatewayConfig
 } = await import('../models/index.js');
 
 function stubMethod(target, key, impl) {
@@ -866,13 +873,34 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   ];
 
   const executionDb = new Map();
+  const checkoutDb = new Map();
   let execSeq = 0;
   const sentMessages = [];
   const fetchCalls = [];
+  const prevAppUrl = process.env.APP_URL;
+  process.env.APP_URL = 'https://api.whatypie.example';
+  restores.push(() => {
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+  });
 
   // Mock WebP -> JPEG converter so test validates conversion without requiring sharp binary
   fivestarMenuService.imageConverter = async () => Buffer.from(sampleJpegBase64, 'base64');
   fivestarMenuService.clearCache();
+
+  restores.push(stubMethod(FiveStarCheckoutSession, 'create', async (doc) => {
+    const rec = {
+      ...doc,
+      save: async () => rec
+    };
+    checkoutDb.set(doc.token, rec);
+    return rec;
+  }));
+  restores.push(stubMethod(FiveStarCheckoutSession, 'findOne', (query) => {
+    const rec = checkoutDb.get(query?.token) || null;
+    return makeQueryMock(rec);
+  }));
+  restores.push(stubMethod(PaymentGatewayConfig, 'findOne', () => makeQueryMock(null)));
 
   restores.push(stubMethod(AutomationExecution, 'create', async (doc) => {
     const id = `fs_exec_${++execSeq}`;
@@ -903,8 +931,26 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
           store_open: true,
           status_text: 'Open Now',
           message: 'Kitchen Active',
+          payment_config: {
+            razorpay_enabled: true,
+            razorpay_key_id: 'rzp_live_test123'
+          },
           categories: mockCategories,
           items: mockItems
+        }),
+        text: async () => '{}'
+      };
+    }
+    if (url.includes('action=submit_order')) {
+      const body = JSON.parse(init?.body || '{}');
+      assert.strictEqual(body.payment_status, 'paid');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          order_number: 'ORD-555',
+          bill_url: '/order?order_id=ORD-555'
         }),
         text: async () => '{}'
       };
@@ -1011,9 +1057,26 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
   assert.ok(addonSlice.some(m => m.messageType === 'image'), 'Add-on photo must be sent');
   assert.ok(addonSlice.some(m => m.interactiveType === 'button' && m.buttonParams.some(b => b.id === 'addon_add' && b.title === 'Add (+₹69)')));
 
-  // Accept add-on -> Ask Order Type -> Dine-In -> Name -> Proceed to Pay
+  // Accept add-on -> lands on Cart decision -> Add More Items -> add Peri Peri Grill -> Checkout
+  await automationEngine.resumeExecution(
+    flowObj,
+    activeExec,
+    { message: 'Add (+₹69)', interactive_id: 'addon_add' },
+    { messageContext: { text: { body: 'Add (+₹69)' } } }
+  );
+  activeExec = executionDb.get('fs_exec_2');
+  assert.strictEqual(activeExec.waiting_for_node_id, 'wait_cart_action');
+  const firstCartMsg = sentMessages[sentMessages.length - 1];
+  assert.ok(firstCartMsg.messageText.includes('Snack Item #11'), 'Cart summary shows primary item');
+  assert.ok(firstCartMsg.messageText.includes('Fries & Pepsi'), 'Cart summary shows add-on');
+
   for (const step of [
-    { message: 'Add (+₹69)', interactive_id: 'addon_add', expectedWait: 'wait_order_type' },
+    { message: 'Add More Items', interactive_id: 'cart_add_more', expectedWait: 'wait_cat' },
+    { message: 'Grill Chicken', interactive_id: 'cat_nlrv16', expectedWait: 'wait_item' },
+    { message: 'Peri Peri Grill ₹249', interactive_id: 'grill_1', expectedWait: 'wait_qty' },
+    { message: '1', interactive_id: 'qty_1', expectedWait: 'wait_addon' },
+    { message: 'Skip Add-On', interactive_id: 'addon_skip', expectedWait: 'wait_cart_action' },
+    { message: 'Proceed to Checkout', interactive_id: 'cart_checkout', expectedWait: 'wait_order_type' },
     { message: 'Dine-In', interactive_id: 'type_dine_in', expectedWait: 'wait_name' },
     { message: 'Charan Gowda', interactive_id: null, expectedWait: 'wait_confirm' },
     { message: 'Proceed to Pay', interactive_id: 'confirm_pay', expectedWait: null }
@@ -1033,20 +1096,71 @@ test('Five Star No-AI Order Booking flow: full dynamic menu, photos, recommendat
     }
   }
 
-  // Total = 109 * 2 + 69 = 287
-  assert.strictEqual(activeExec.output_data.order_total, '287');
+  // Total = 109 * 2 + 69 + 249 = 536
+  assert.strictEqual(activeExec.output_data.order_total, '536');
+  assert.strictEqual(activeExec.output_data.cart_items.length, 3);
   // Verify NO unpaid submit_order was called
   assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Unpaid submit_order must never be called');
 
-  // Verify final checkout CTA points to https://fivestarnelamangala.in/order with URL-encoded params
+  // Verify Order Review & Complete Payment CTA BOTH show every item in the cart
+  const reviewMsg = sentMessages.find(m => (m.messageText || '').includes('Order Review — Five Star Chicken'));
+  assert.ok(reviewMsg.messageText.includes('Snack Item #11'));
+  assert.ok(reviewMsg.messageText.includes('Fries & Pepsi'));
+  assert.ok(reviewMsg.messageText.includes('Peri Peri Grill'));
+
   const checkoutMsg = sentMessages[sentMessages.length - 1];
   assert.strictEqual(checkoutMsg.interactiveType, 'cta_url');
-  assert.strictEqual(checkoutMsg.buttonParams.display_text, 'Pay ₹287 Now');
-  assert.ok(checkoutMsg.buttonParams.url.startsWith('https://fivestarnelamangala.in/order?'));
-  assert.ok(checkoutMsg.buttonParams.url.includes('name=Charan+Gowda'));
-  assert.ok(checkoutMsg.buttonParams.url.includes('item_id=snack_11'));
-  assert.ok(checkoutMsg.buttonParams.url.includes('addon_id=9ffwvb'));
-  assert.ok(checkoutMsg.buttonParams.url.includes('order_type=dine-in'));
+  assert.ok(checkoutMsg.messageText.includes('Snack Item #11'), 'Complete payment step must list cart item 1');
+  assert.ok(checkoutMsg.messageText.includes('Fries & Pepsi'), 'Complete payment step must list cart item 2');
+  assert.ok(checkoutMsg.messageText.includes('Peri Peri Grill'), 'Complete payment step must list cart item 3');
+  assert.strictEqual(checkoutMsg.buttonParams.display_text, 'Pay ₹536 Now');
+  assert.ok(
+    checkoutMsg.buttonParams.url.startsWith('https://api.whatypie.example/api/fivestar/checkout/'),
+    'Checkout CTA must point to hosted Whatypie pre-filled cart checkout'
+  );
+
+  // 3b-ii. Verify hosted checkout page renders all cart items & enforces payment before submit_order
+  const checkoutToken = checkoutMsg.buttonParams.url.split('/').pop();
+  assert.ok(checkoutToken);
+  const makeMockRes = () => {
+    const out = { statusCode: 200, headers: {}, body: null };
+    return {
+      out,
+      status(code) { out.statusCode = code; return this; },
+      type(val) { out.headers.contentType = val; return this; },
+      send(val) { out.body = val; return this; },
+      json(val) { out.body = val; return this; }
+    };
+  };
+
+  const pageRes = makeMockRes();
+  await renderFiveStarCheckoutPage({ params: { token: checkoutToken } }, pageRes);
+  assert.strictEqual(pageRes.out.statusCode, 200);
+  assert.ok(pageRes.out.body.includes('Snack Item #11'));
+  assert.ok(pageRes.out.body.includes('Fries &amp; Pepsi'));
+  assert.ok(pageRes.out.body.includes('Peri Peri Grill'));
+  assert.ok(pageRes.out.body.includes('Pay ₹536 Securely'));
+
+  const badCompleteRes = makeMockRes();
+  await completeFiveStarCheckoutPayment({ params: { token: checkoutToken }, body: {} }, badCompleteRes);
+  assert.strictEqual(badCompleteRes.out.statusCode, 400);
+  assert.strictEqual(fetchCalls.some(c => c.url.includes('submit_order')), false, 'Missing payment_id must not submit POS order');
+
+  const initPayRes = makeMockRes();
+  await initFiveStarCheckoutPayment({ params: { token: checkoutToken }, body: {} }, initPayRes);
+  assert.strictEqual(initPayRes.out.statusCode, 200);
+  assert.strictEqual(initPayRes.out.body.key_id, 'rzp_live_test123');
+  assert.strictEqual(initPayRes.out.body.amount_paise, 53600);
+
+  const okCompleteRes = makeMockRes();
+  await completeFiveStarCheckoutPayment(
+    { params: { token: checkoutToken }, body: { razorpay_payment_id: 'pay_test_999' } },
+    okCompleteRes
+  );
+  assert.strictEqual(okCompleteRes.out.statusCode, 200);
+  assert.strictEqual(okCompleteRes.out.body.ok, true);
+  assert.strictEqual(okCompleteRes.out.body.order_number, 'ORD-555');
+  assert.strictEqual(fetchCalls.filter(c => c.url.includes('submit_order')).length, 1);
 
   // 3c. Verify Chef's Specials mode sends WebP-converted photo + list
   const msgCountBeforeRecs = sentMessages.length;

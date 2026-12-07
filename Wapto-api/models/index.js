@@ -90,6 +90,7 @@ import AppointmentConfig from './appointment-config.model.js';
 import AppointmentBooking from './appointment-booking.model.js';
 import PaymentGatewayConfig from './payment-gateway-config.model.js';
 import PaymentTransaction from './payment-transaction.model.js';
+import FiveStarCheckoutSession from './fivestar-checkout-session.model.js';
 import FacebookConnection from './facebook-connection.model.js';
 import FacebookPage from './facebook-page.model.js';
 import FacebookAdCampaign from './facebook-ad-campaign.model.js';
@@ -184,6 +185,7 @@ const db = {
 
   PaymentGatewayConfig,
   PaymentTransaction,
+  FiveStarCheckoutSession,
   FacebookConnection,
   FacebookPage,
   FacebookAdCampaign,
@@ -224,6 +226,7 @@ export {
   AppointmentBooking,
   PaymentGatewayConfig,
   PaymentTransaction,
+  FiveStarCheckoutSession,
   FacebookConnection,
   FacebookPage,
   FacebookAdCampaign,

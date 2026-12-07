@@ -1,5 +1,6 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
-import { AutomationFlow, AutomationExecution, Contact, EcommerceOrder, EcommerceCatalog, Message, WhatsappPhoneNumber, Template, Tag, ContactTag, ChatAssignment, Chatbot, AIModel } from '../models/index.js';
+import { AutomationFlow, AutomationExecution, Contact, EcommerceOrder, EcommerceCatalog, Message, WhatsappPhoneNumber, Template, Tag, ContactTag, ChatAssignment, Chatbot, AIModel, FiveStarCheckoutSession } from '../models/index.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
 import { getSheetsClient, getCalendarClient, handleGoogleApiError } from './google-api-helper.js';
 import { PROVIDER_TYPES } from '../services/whatsapp/unified-whatsapp.service.js';
@@ -2112,7 +2113,32 @@ class AutomationEngine {
           store_status_text: snapshot.status_text,
           store_status_message: snapshot.message,
           total_categories: snapshot.categories.length,
-          total_items: snapshot.items.length
+          total_items: snapshot.items.length,
+          cart_items: [],
+          cart_item_count: '0',
+          cart_summary: '_No items in cart_',
+          order_total: '0'
+        }
+      };
+    }
+
+    if (custom_logic === 'fivestar_clear_cart') {
+      return {
+        success: true,
+        output: {
+          ...inputData,
+          cart_items: [],
+          cart_item_count: '0',
+          cart_summary: '_Cart cleared_',
+          order_total: '0',
+          selected_item_id: '',
+          selected_item: '',
+          item_qty: '1',
+          addon_choice_id: '',
+          addon_choice: '',
+          applied_addon_id: '',
+          addon_applied: false,
+          addon_summary_line: ''
         }
       };
     }
@@ -2176,7 +2202,9 @@ class AutomationEngine {
         success: true,
         output: {
           ...inputData,
-          ...resolved
+          ...resolved,
+          addon_choice_id: '',
+          addon_choice: ''
         }
       };
     }
@@ -2188,7 +2216,9 @@ class AutomationEngine {
         success: true,
         output: {
           ...inputData,
-          ...addonPayload
+          ...addonPayload,
+          addon_choice_id: '',
+          addon_choice: ''
         }
       };
     }
@@ -2199,38 +2229,106 @@ class AutomationEngine {
       const unitPrice = Number(inputData.item_price) || 0;
       const addonAdded = inputData.addon_choice_id === 'addon_add' && Number(inputData.addon_price) > 0;
       const addonPrice = addonAdded ? Number(inputData.addon_price) : 0;
-      const orderTotal = unitPrice * parsedQty + addonPrice;
+
+      const primaryEntry = inputData.selected_item_id && inputData.selected_item
+        ? {
+            id: String(inputData.selected_item_id),
+            name: String(inputData.selected_item),
+            price: unitPrice,
+            quantity: parsedQty,
+            image_url: String(inputData.item_image_url || '')
+          }
+        : null;
+
+      const addonEntry = addonAdded && inputData.addon_id && inputData.addon_name
+        ? {
+            id: String(inputData.addon_id),
+            name: String(inputData.addon_name),
+            price: addonPrice,
+            quantity: 1,
+            image_url: String(inputData.addon_image_url || '')
+          }
+        : null;
+
+      const cartState = fivestarMenuService.mergeCartItems(
+        inputData.cart_items || [],
+        primaryEntry,
+        addonEntry
+      );
 
       return {
         success: true,
         output: {
           ...inputData,
+          ...cartState,
           item_qty: String(parsedQty),
           addon_applied: addonAdded,
           applied_addon_id: addonAdded ? String(inputData.addon_id || '') : '',
           addon_summary_line: addonAdded
             ? `\n• *Add-On:* ${inputData.addon_name} (₹${addonPrice})`
-            : '',
-          order_total: String(orderTotal)
+            : ''
         }
       };
     }
 
     if (custom_logic === 'fivestar_prepare_checkout') {
-      const params = new URLSearchParams({
-        source: 'whatsapp',
-        phone: String(inputData.senderNumber || ''),
-        name: String(inputData.customer_name || ''),
-        order_type: String(inputData.order_type || 'takeaway'),
-        item_id: String(inputData.selected_item_id || ''),
-        qty: String(inputData.item_qty || '1'),
-        ...(inputData.applied_addon_id ? { addon_id: String(inputData.applied_addon_id) } : {})
+      let cartState = fivestarMenuService.formatCartSummary(inputData.cart_items || []);
+      if (!cartState.cart_items.length && inputData.selected_item_id && inputData.selected_item) {
+        const parsedQty = Math.max(1, parseInt(String(inputData.item_qty || '1').replace(/[^\d]/g, ''), 10) || 1);
+        const fallbackItems = [
+          {
+            id: String(inputData.selected_item_id),
+            name: String(inputData.selected_item),
+            price: Number(inputData.item_price) || 0,
+            quantity: parsedQty,
+            image_url: String(inputData.item_image_url || '')
+          }
+        ];
+        if (inputData.addon_applied && inputData.applied_addon_id && inputData.addon_name) {
+          fallbackItems.push({
+            id: String(inputData.applied_addon_id),
+            name: String(inputData.addon_name),
+            price: Number(inputData.addon_price) || 0,
+            quantity: 1,
+            image_url: String(inputData.addon_image_url || '')
+          });
+        }
+        cartState = fivestarMenuService.formatCartSummary(fallbackItems);
+      }
+
+      const token = crypto.randomBytes(16).toString('hex');
+      const totalNum = Number(cartState.order_total) || 0;
+      const orderType = inputData.order_type === 'dine-in' ? 'dine-in' : 'takeaway';
+
+      await FiveStarCheckoutSession.create({
+        token,
+        user_id: inputData.userId || inputData.user_id,
+        whatsapp_phone_id: inputData.whatsappPhoneNumberId || undefined,
+        customer_phone: String(inputData.senderNumber || ''),
+        customer_name: String(inputData.customer_name || 'Customer'),
+        order_type: orderType,
+        items: cartState.cart_items,
+        subtotal: totalNum,
+        total: totalNum,
+        status: 'pending_payment'
       });
-      const checkoutUrl = `https://fivestarnelamangala.in/order?${params.toString()}`;
+
+      const rawBase = String(process.env.APP_URL || process.env.BACKEND_URL || '').trim().replace(/\/+$/, '');
+      const baseRoot = rawBase.endsWith('/api') ? rawBase.slice(0, -4) : rawBase;
+      let checkoutUrl;
+      if (/^https?:\/\//i.test(baseRoot)) {
+        checkoutUrl = `${baseRoot}/api/fivestar/checkout/${token}`;
+      } else {
+        console.warn('[FiveStarCheckout] APP_URL is not set; falling back to website URL without pre-filled cart');
+        checkoutUrl = `https://fivestarnelamangala.in/order?type=${encodeURIComponent(orderType)}`;
+      }
+
       return {
         success: true,
         output: {
           ...inputData,
+          ...cartState,
+          checkout_session_token: token,
           checkout_url: checkoutUrl
         }
       };

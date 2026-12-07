@@ -27,7 +27,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       parameters: {
         event_type: 'message_received',
         triggerType: 'on exact match',
-        keywords: ['hi', 'hello', 'order', 'menu']
+        keywords: ['hi', 'hello', 'hlo', 'hii', 'hey', 'order', 'menu']
       }
     },
     {
@@ -736,13 +736,85 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     {
       id: 'custom_apply_addon',
       type: 'custom',
-      name: 'Calculate Order Total',
+      name: 'Update Cart & Order Total',
       position: { x: 5920, y: 320 },
       parameters: {
-        label: 'Apply Add-On & Total',
-        description: 'Computes order_total from item price, qty, and add-on',
+        label: 'Update Cart & Total',
+        description: 'Adds item + optional add-on into cart_items and computes order_total',
         custom_logic: 'fivestar_apply_addon',
         parameters: {}
+      }
+    },
+    {
+      id: 'custom_clear_cart',
+      type: 'custom',
+      name: 'Clear Cart Items',
+      position: { x: 5920, y: 500 },
+      parameters: {
+        label: 'Clear Cart',
+        description: 'Empties cart_items so customer can start fresh',
+        custom_logic: 'fivestar_clear_cart',
+        parameters: {}
+      }
+    },
+    {
+      id: 'msg_cart_action',
+      type: 'send_message',
+      name: 'Show Cart & Add More Options',
+      position: { x: 6020, y: 320 },
+      parameters: {
+        nodeType: 'button_message',
+        recipient: '{{senderNumber}}',
+        interactive_type: 'button',
+        message:
+          '🛒 *Your Cart — Five Star Chicken*\n\n{{cart_summary}}\n\n*Total:* ₹{{order_total}} ({{cart_item_count}} items)\n\nWould you like to add more items or proceed to checkout?',
+        message_template:
+          '🛒 *Your Cart — Five Star Chicken*\n\n{{cart_summary}}\n\n*Total:* ₹{{order_total}} ({{cart_item_count}} items)\n\nWould you like to add more items or proceed to checkout?',
+        buttons: [
+          { text: 'Proceed to Checkout', value: 'cart_checkout' },
+          { text: 'Add More Items', value: 'cart_add_more' },
+          { text: 'Clear Cart', value: 'cart_clear' }
+        ],
+        button_params: [
+          { id: 'cart_checkout', title: 'Proceed to Checkout' },
+          { id: 'cart_add_more', title: 'Add More Items' },
+          { id: 'cart_clear', title: 'Clear Cart' }
+        ]
+      }
+    },
+    {
+      id: 'wait_cart_action',
+      type: 'wait_for_reply',
+      name: 'Wait for Cart Decision',
+      position: { x: 6080, y: 320 },
+      parameters: {
+        variable_name: 'cart_action',
+        timeout_hours: 2
+      }
+    },
+    {
+      id: 'cond_cart_action',
+      type: 'condition',
+      name: 'Route Cart Action',
+      position: { x: 6100, y: 320 },
+      parameters: {
+        conditions: [
+          {
+            id: 'c_cart_add_more',
+            field: 'cart_action_id',
+            operator: 'equals',
+            value: 'cart_add_more',
+            sourceHandle: 'h_cart_add_more'
+          },
+          {
+            id: 'c_cart_clear',
+            field: 'cart_action_id',
+            operator: 'equals',
+            value: 'cart_clear',
+            sourceHandle: 'h_cart_clear'
+          }
+        ],
+        no_match_handle: 'no_match'
       }
     },
 
@@ -860,17 +932,17 @@ export function buildFiveStarOrderFlow(phoneDoc) {
         recipient: '{{senderNumber}}',
         interactive_type: 'button',
         message:
-          '🧾 *Order Review — Five Star Chicken*\n\n• *Item:* {{selected_item}} × {{item_qty}} (₹{{item_price}} each){{addon_summary_line}}\n• *Total Payable:* ₹{{order_total}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n\n⚠️ *Online payment is required to confirm your booking.*\nTap *Proceed to Pay* to complete payment:',
+          '🧾 *Order Review — Five Star Chicken*\n\n*Cart Items ({{cart_item_count}}):*\n{{cart_summary}}\n\n• *Total Payable:* ₹{{order_total}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n\n⚠️ *Online payment is required to confirm your booking.*\nTap *Proceed to Pay* to complete payment:',
         message_template:
-          '🧾 *Order Review — Five Star Chicken*\n\n• *Item:* {{selected_item}} × {{item_qty}} (₹{{item_price}} each){{addon_summary_line}}\n• *Total Payable:* ₹{{order_total}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n\n⚠️ *Online payment is required to confirm your booking.*\nTap *Proceed to Pay* to complete payment:',
+          '🧾 *Order Review — Five Star Chicken*\n\n*Cart Items ({{cart_item_count}}):*\n{{cart_summary}}\n\n• *Total Payable:* ₹{{order_total}}\n• *Order Type:* {{order_type}}\n• *Name:* {{customer_name}}\n• *Phone:* {{senderNumber}}\n\n⚠️ *Online payment is required to confirm your booking.*\nTap *Proceed to Pay* to complete payment:',
         buttons: [
           { text: 'Proceed to Pay', value: 'confirm_pay' },
-          { text: 'Change Item', value: 'restart_order' },
+          { text: 'Add More Items', value: 'restart_order' },
           { text: 'Cancel', value: 'cancel_order' }
         ],
         button_params: [
           { id: 'confirm_pay', title: 'Proceed to Pay' },
-          { id: 'restart_order', title: 'Change Item' },
+          { id: 'restart_order', title: 'Add More Items' },
           { id: 'cancel_order', title: 'Cancel' }
         ]
       }
@@ -937,7 +1009,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
       parameters: {
         recipient: '{{senderNumber}}',
         text:
-          '💳 *Complete Online Payment (₹{{order_total}})*\n\nYour booking is *pending payment* and will only be confirmed once payment succeeds on our secure checkout page.\n\nAfter paying, reply *menu* and tap *Track My Order* anytime to view your live kitchen status.',
+          '💳 *Complete Online Payment — ₹{{order_total}}*\n\n*Cart Items ({{cart_item_count}}):*\n{{cart_summary}}\n\n• *Order Type:* {{order_type}}\n• *Customer:* {{customer_name}} ({{senderNumber}})\n• *Total Payable:* ₹{{order_total}}\n\n⚠️ *Booking is pending payment* and will only be sent to the kitchen once payment succeeds.\nTap *Pay ₹{{order_total}} Now* below to review your cart & pay:',
         button_text: 'Pay ₹{{order_total}} Now',
         url: '{{checkout_url}}'
       }
@@ -1033,8 +1105,14 @@ export function buildFiveStarOrderFlow(phoneDoc) {
     conn('e_addon_wait', 'msg_ask_addon', 'wait_addon'),
     conn('e_addon_apply', 'wait_addon', 'custom_apply_addon'),
 
-    // Order type + Name (no table_number)
-    conn('e_apply_order_type', 'custom_apply_addon', 'msg_ask_order_type'),
+    // Cart loop & Order type + Customer Name (No table_number)
+    conn('e_apply_cart_msg', 'custom_apply_addon', 'msg_cart_action'),
+    conn('e_cart_wait', 'msg_cart_action', 'wait_cart_action'),
+    conn('e_wait_cond_cart', 'wait_cart_action', 'cond_cart_action'),
+    conn('e_cart_add_more', 'cond_cart_action', 'custom_load_categories', 'h_cart_add_more', 'tgt'),
+    conn('e_cart_clear', 'cond_cart_action', 'custom_clear_cart', 'h_cart_clear', 'tgt'),
+    conn('e_clear_reload_cats', 'custom_clear_cart', 'custom_load_categories'),
+    conn('e_cart_checkout', 'cond_cart_action', 'msg_ask_order_type', 'no_match', 'tgt'),
     conn('e_order_type_wait', 'msg_ask_order_type', 'wait_order_type'),
     conn('e_wait_cond_order_type', 'wait_order_type', 'cond_order_type'),
     conn('e_type_dine_in', 'cond_order_type', 'action_order_type_dine_in', 'h_dine_in', 'tgt'),
@@ -1074,7 +1152,7 @@ export function buildFiveStarOrderFlow(phoneDoc) {
           {
             field: 'message',
             operator: 'equals_any',
-            value: 'hi, hello, order, menu'
+            value: 'hi, hello, hlo, hii, hey, order, menu'
           }
         ]
       }

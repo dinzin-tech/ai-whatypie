@@ -15,17 +15,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 app.use(
-  cors({
-    origin: function (origin, callback) {
-      const allowedOrigins = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS : [];
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error("CORS blocked: " + origin));
-      }
-    },
-    credentials: true,
+  cors((req, callback) => {
+    if (req.path?.startsWith("/api/fivestar/checkout")) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    const origin = req.header("Origin");
+    const allowedOrigins = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS : [];
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    return callback(new Error("CORS blocked: " + origin));
   })
 );
 
@@ -61,6 +60,9 @@ app.use("/webhook/facebook/leadgen", facebookLeadRoutes);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+
+import fiveStarCheckoutRoutes from "./routes/fivestar-checkout.routes.js";
+app.use("/api/fivestar/checkout", fiveStarCheckoutRoutes);
 
 app.use("/api", denyMutationInDemo);
 
