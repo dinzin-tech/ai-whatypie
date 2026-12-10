@@ -316,3 +316,133 @@ test('TEST 12 — Message history provider connection property fallback', () => 
   assert.strictEqual(getMyPhone(connection1), '919876543210');
   assert.strictEqual(getMyPhone(connection2), '919876543210');
 });
+
+test('TEST 13 — Message schema & parseIncomingMessage handle unsupported and unknown types', async () => {
+  const { default: Message } = await import('../models/message.model.js');
+  const { parseIncomingMessage } = await import('../utils/whatsapp-message-handler.js');
+
+  const unsupportedParsed = parseIncomingMessage({
+    type: 'unsupported',
+    errors: [{ title: 'Message type is currently not supported.' }]
+  });
+  assert.strictEqual(unsupportedParsed.fileType, 'unsupported');
+  assert.strictEqual(unsupportedParsed.content, 'Message type is currently not supported.');
+
+  const msgDoc = new Message({
+    sender_number: '919353333945',
+    recipient_number: '+91 98864 26278',
+    message_type: 'unsupported',
+    content: unsupportedParsed.content,
+    direction: 'inbound'
+  });
+  await msgDoc.validate();
+
+  const unknownParsed = parseIncomingMessage({ type: 'contacts' });
+  assert.strictEqual(unknownParsed.fileType, 'unknown');
+  assert.strictEqual(unknownParsed.content, '[contacts message]');
+
+  const unknownDoc = new Message({
+    sender_number: '919353333945',
+    recipient_number: '+91 98864 26278',
+    message_type: 'unknown',
+    content: unknownParsed.content,
+    direction: 'inbound'
+  });
+  await unknownDoc.validate();
+});
+
+test('TEST 14 — handleWebhookVerification rejects empty verify token', async () => {
+  process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '12345678901234567890123456789012';
+  const { handleWebhookVerification } = await import('../controllers/whatsapp-webhook.controller.js');
+  const prevToken = process.env.WHATSAPP_VERIFY_TOKEN;
+  process.env.WHATSAPP_VERIFY_TOKEN = 'secret_verify_token';
+
+  const makeRes = () => {
+    const out = { statusCode: null, body: null };
+    return {
+      out,
+      status(code) { out.statusCode = code; return this; },
+      send(val) { out.body = val; return this; },
+      sendStatus(code) { out.statusCode = code; return this; }
+    };
+  };
+
+  try {
+    const resValid = makeRes();
+    await handleWebhookVerification(
+      { query: { 'hub.mode': 'subscribe', 'hub.verify_token': 'secret_verify_token', 'hub.challenge': 'abc123' } },
+      resValid
+    );
+    assert.strictEqual(resValid.out.statusCode, 200);
+    assert.strictEqual(resValid.out.body, 'abc123');
+
+    process.env.WHATSAPP_VERIFY_TOKEN = '';
+    const { default: Setting } = await import('../models/setting.model.js');
+    const origFindOne = Setting.findOne;
+    Setting.findOne = () => ({ select: () => ({ lean: async () => ({ webhook_verification_token: '' }) }) });
+    try {
+      const resEmpty = makeRes();
+      await handleWebhookVerification(
+        { query: { 'hub.mode': 'subscribe', 'hub.verify_token': '', 'hub.challenge': 'abc123' } },
+        resEmpty
+      );
+      assert.strictEqual(resEmpty.out.statusCode, 403);
+    } finally {
+      Setting.findOne = origFindOne;
+    }
+  } finally {
+    if (prevToken === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN;
+    else process.env.WHATSAPP_VERIFY_TOKEN = prevToken;
+  }
+});
+
+test('TEST 15 — BusinessAPIProvider.getMessages queries normalized phone variants', async () => {
+  const { default: BusinessAPIProvider } = await import('../services/whatsapp/providers/business-api.provider.js');
+  const { Contact, Message } = await import('../models/index.js');
+
+  const origContactFindOne = Contact.findOne;
+  const origMessageFind = Message.find;
+  const origMessageFindOne = Message.findOne;
+
+  let capturedContactQuery = null;
+  let capturedMessageQuery = null;
+
+  Contact.findOne = async (q) => {
+    capturedContactQuery = q;
+    return null;
+  };
+  Message.find = (q) => {
+    capturedMessageQuery = q;
+    return {
+      sort: () => ({
+        populate: () => ({
+          populate: () => ({
+            populate: () => ({
+              lean: async () => ([{ _id: 'm1', sender_number: '919353333945', recipient_number: '+91 98864 26278', content: 'Hi' }])
+            })
+          })
+        })
+      })
+    };
+  };
+  Message.findOne = () => ({ sort: () => ({ lean: async () => null }) });
+
+  try {
+    const provider = new BusinessAPIProvider();
+    const msgs = await provider.getMessages('user_1', '+919353333945', {
+      display_phone_number: '+91 98864 26278',
+      registred_phone_number: '+919886426278'
+    });
+
+    assert.strictEqual(msgs.length, 1);
+    assert.ok(capturedContactQuery.phone_number.$in.includes('919353333945'));
+    assert.ok(capturedContactQuery.phone_number.$in.includes('+919353333945'));
+    assert.ok(capturedMessageQuery.$or[0].sender_number.$in.includes('919353333945'));
+    assert.ok(capturedMessageQuery.$or[0].recipient_number.$in.includes('+91 98864 26278'));
+    assert.ok(capturedMessageQuery.$or[0].recipient_number.$in.includes('919886426278'));
+  } finally {
+    Contact.findOne = origContactFindOne;
+    Message.find = origMessageFind;
+    Message.findOne = origMessageFindOne;
+  }
+});

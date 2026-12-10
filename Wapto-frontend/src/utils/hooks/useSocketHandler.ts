@@ -283,7 +283,8 @@ export const useSocketHandler = () => {
 
   const handleStatusUpdate = useCallback(
     (updatedMessage: ChatMessage) => {
-      const isCorrectUser = !updatedMessage.user_id || updatedMessage.user_id === user?.id;
+      const expectedOwnerId = selectedWorkspace?.user_id || user?.id;
+      const isCorrectUser = !updatedMessage.user_id || updatedMessage.user_id === expectedOwnerId || updatedMessage.user_id === user?.id;
       if (!isCorrectUser) return;
 
       if (!selectedChat || !selectedPhoneNumberId) return;
@@ -330,8 +331,9 @@ export const useSocketHandler = () => {
 
   const handleMessage = useCallback(
     (newMessage: ChatMessage) => {
+      const expectedOwnerId = selectedWorkspace?.user_id || user?.id;
       try {
-        const isCorrectUser = !newMessage.user_id || newMessage.user_id === user?.id;
+        const isCorrectUser = !newMessage.user_id || newMessage.user_id === expectedOwnerId || newMessage.user_id === user?.id;
         if (!isCorrectUser) {
           console.warn("Received message for a different user, ignoring.");
           return;
@@ -357,7 +359,7 @@ export const useSocketHandler = () => {
         const selectedTone = notificationSettings?.notification_tone || "default";
 
         if (notificationsEnabled && (!isChatPage || !isCurrentChat || !document.hasFocus())) {
-          const isCorrectUser = !newMessage.user_id || newMessage.user_id === user?.id;
+          const isCorrectUser = !newMessage.user_id || newMessage.user_id === expectedOwnerId || newMessage.user_id === user?.id;
           if (!isCorrectUser) return;
 
           unreadCountRef.current += 1;
@@ -427,7 +429,8 @@ export const useSocketHandler = () => {
 
   const handleConnectionUpdate = useCallback(
     async (data: any) => {
-      const isCorrectUser = !data.user_id || data.user_id === user?.id;
+      const expectedOwnerId = selectedWorkspace?.user_id || user?.id;
+      const isCorrectUser = !data.user_id || data.user_id === expectedOwnerId || data.user_id === user?.id;
       if (!isCorrectUser) return;
 
       dispatch(

@@ -17,6 +17,7 @@ import { ExternalLink, Link2, MessageCircle, Plug } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import ManualConnectionKeys from "./ManualConnectionKeys";
 import QRCodeConnection from "./QRCodeConnection";
 import WabaSetupGuide from "./WabaSetupGuide";
@@ -84,6 +85,9 @@ const ConnectWABA = () => {
         }).unwrap();
 
         if (response.success) {
+          if (response.webhook_subscription_failed) {
+            toast.warning(response.warning || "WhatsApp connected, but webhook subscription failed. Incoming messages may not arrive until subscribed.");
+          }
           const { data: updatedWorkspaces } = await refetchWorkspaces();
           if (updatedWorkspaces?.data) {
             const currentWs = updatedWorkspaces.data.find((ws: any) => ws._id === selectedWorkspace?._id);

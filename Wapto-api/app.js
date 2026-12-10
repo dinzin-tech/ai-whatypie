@@ -294,6 +294,13 @@ app.post("/webhook/whatsapp", (req, res) => {
         const value = change?.value;
         if (!value) continue;
 
+        console.log("[Webhook] Incoming event", {
+          field: change?.field || null,
+          phoneNumberId: value.metadata?.phone_number_id || null,
+          messagesCount: Array.isArray(value.messages) ? value.messages.length : 0,
+          statusesCount: Array.isArray(value.statuses) ? value.statuses.length : 0
+        });
+
         const messages = value.messages;
         if (messages?.[0]?.errors) {
           console.log("Message errors:", messages[0].errors);
@@ -322,7 +329,7 @@ app.post("/webhook/whatsapp", (req, res) => {
           const senderDigits = String(value.messages[0]?.from || '').replace(/\D/g, '') || 'unknown';
           const msgKey = `msg:${value.metadata?.phone_number_id || ''}:${senderDigits}`;
           enqueueWebhookWork(msgKey, () =>
-            handleIncomingMessageOriginal(req, null, io, change).catch((err) => {
+            handleIncomingMessageOriginal(req, null, io, change, { deferDownstream: true }).catch((err) => {
               console.error("Error in async message webhook:", err);
             })
           );

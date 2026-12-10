@@ -1550,8 +1550,29 @@ export const connectWhatsApp = async (req, res) => {
         });
       }
 
+      const subscriptionResult = await subscribeWabaToWebhooks({
+        wabaMetaId: waba.whatsapp_business_account_id,
+        accessToken: waba.access_token
+      });
+
+      if (subscriptionResult.success) {
+        waba.webhook_subscription_status = 'subscribed';
+        waba.webhook_subscribed_at = new Date();
+        waba.webhook_subscription_error = null;
+        await waba.save();
+      } else {
+        waba.webhook_subscription_status = 'failed';
+        waba.webhook_subscription_error = subscriptionResult.error;
+        await waba.save();
+      }
+
       return res.json({
         success: true,
+        ...(subscriptionResult.success ? {} : {
+          warning: 'WhatsApp account connected, but webhook subscription failed. Incoming messages may not be received until webhooks are subscribed.',
+          webhook_subscription_failed: true,
+          webhook_error: subscriptionResult.error
+        }),
         data: {
           waba_id: waba._id,
           waba_name: waba.name,
@@ -1560,6 +1581,7 @@ export const connectWhatsApp = async (req, res) => {
           phone_number_id: phoneNumber.phone_number_id,
           display_phone_number: phoneNumber.display_phone_number,
           verified_name: phoneNumber.verified_name,
+          webhook_subscription_status: waba.webhook_subscription_status,
           is_new_waba: !waba,
           is_new_phone: !phoneNumber
         }

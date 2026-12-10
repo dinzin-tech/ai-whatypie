@@ -53,8 +53,14 @@ const ManualConnectionKeys = ({ isDisabled }: ManualConnectionKeysProps) => {
         }).unwrap();
 
         if (response.success) {
-          setSuccessMessage(t("connect_success"));
-          toast.success(t("connect_success"));
+          if ((response as any).webhook_subscription_failed) {
+            const warnMsg = (response as any).warning || "WhatsApp connected, but webhook subscription failed. Incoming messages may not arrive until subscribed.";
+            setSuccessMessage(warnMsg);
+            toast.warning(warnMsg);
+          } else {
+            setSuccessMessage(t("connect_success"));
+            toast.success(t("connect_success"));
+          }
 
           // Refetch and sync workspace state
           const { data: updatedWorkspaces } = await refetchWorkspaces();

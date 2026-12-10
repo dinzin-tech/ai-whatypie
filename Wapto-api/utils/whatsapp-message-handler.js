@@ -100,7 +100,13 @@ export function parseIncomingMessage(message) {
       fileType = "reaction";
       break;
 
+    case "unsupported":
+      content = message.errors?.[0]?.details || message.errors?.[0]?.title || "[Unsupported message]";
+      fileType = "unsupported";
+      break;
+
     default:
+      content = `[${message.type || 'unknown'} message]`;
       fileType = "unknown";
   }
 

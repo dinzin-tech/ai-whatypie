@@ -885,23 +885,45 @@ export default class BusinessAPIProvider extends BaseProvider {
     }
 
     const myPhoneNumber = connection.display_phone_number || connection.registred_phone_number;
+    const normMy = normalizeStoredPhone(myPhoneNumber);
+    const normReg = normalizeStoredPhone(connection.registred_phone_number);
+    const myPhoneVariants = [
+      ...new Set([
+        myPhoneNumber,
+        connection.display_phone_number,
+        connection.registred_phone_number,
+        normMy,
+        normMy ? `+${normMy}` : null,
+        normReg,
+        normReg ? `+${normReg}` : null
+      ].filter(Boolean))
+    ];
+
+    const normContact = normalizeStoredPhone(contactNumber);
+    const contactVariants = [
+      ...new Set([
+        contactNumber,
+        normContact,
+        normContact ? `+${normContact}` : null
+      ].filter(Boolean))
+    ];
 
     const contact = await Contact.findOne({
-      phone_number: contactNumber,
-      created_by: userId,
+      phone_number: { $in: contactVariants },
+      $or: [{ user_id: userId }, { created_by: userId }],
       deleted_at: null
     });
 
     const baseCondition = {
       $or: [
         {
-          sender_number: contactNumber,
-          recipient_number: myPhoneNumber,
+          sender_number: { $in: contactVariants },
+          recipient_number: { $in: myPhoneVariants },
           deleted_at: null
         },
         {
-          sender_number: myPhoneNumber,
-          recipient_number: contactNumber,
+          sender_number: { $in: myPhoneVariants },
+          recipient_number: { $in: contactVariants },
           deleted_at: null
         }
       ]
@@ -931,8 +953,8 @@ export default class BusinessAPIProvider extends BaseProvider {
     let canChat = true;
     if (contact) {
       const lastInboundMessage = await Message.findOne({
-        sender_number: contactNumber,
-        recipient_number: myPhoneNumber,
+        sender_number: { $in: contactVariants },
+        recipient_number: { $in: myPhoneVariants },
         deleted_at: null
       })
         .sort({ wa_timestamp: -1 })

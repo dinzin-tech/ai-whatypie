@@ -47,7 +47,11 @@ const ConnectWabaModal = ({ isOpen, onClose }: ConnectWabaModalProps) => {
           }
         }
 
-        toast.success(t("connect_success"));
+        if (res?.webhook_subscription_failed) {
+          toast.warning(res?.warning || "WhatsApp connected, but webhook subscription failed. Incoming messages may not arrive until subscribed.");
+        } else {
+          toast.success(t("connect_success"));
+        }
         onClose();
       } catch (error: any) {
         toast.error(error?.data?.message || t("failed_to_connect_waba"));
