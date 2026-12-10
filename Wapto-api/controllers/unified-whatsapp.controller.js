@@ -272,7 +272,7 @@ export const sendMessage = async (req, res) => {
     }
 
     if (!contactId && contactNoInput) {
-      const cleanedPhone = contactNoInput.replace(/[\s\-()\+]/g, '');
+      const cleanedPhone = normalizeStoredPhone(contactNoInput) || contactNoInput.replace(/[\s\-()\+]/g, '');
       if (!/^\d{6,15}$/.test(cleanedPhone)) {
         return res.status(400).json({
           success: false,
@@ -280,15 +280,49 @@ export const sendMessage = async (req, res) => {
         });
       }
 
-      let contact = await Contact.findOne({ phone_number: cleanedPhone, user_id: userId, deleted_at: null }).lean();
+      const phoneCandidates = [
+        ...new Set([
+          cleanedPhone,
+          contactNoInput.trim(),
+          `+${cleanedPhone}`
+        ].filter(Boolean))
+      ];
+
+      let contact = await Contact.findOne({ phone_number: { $in: phoneCandidates }, user_id: userId, deleted_at: null }).lean();
       if (!contact) {
-        contact = await Contact.create({
-          phone_number: cleanedPhone,
-          name: contactNoInput,
+        const softDeleted = await Contact.findOne({
+          phone_number: { $in: phoneCandidates },
           user_id: userId,
-          created_by: userId,
-          status: 'lead'
+          deleted_at: { $ne: null }
         });
+        if (softDeleted) {
+          softDeleted.deleted_at = null;
+          await softDeleted.save();
+          contact = softDeleted.toObject();
+        }
+      }
+      if (!contact) {
+        try {
+          contact = await Contact.create({
+            phone_number: cleanedPhone,
+            name: contactNoInput,
+            user_id: userId,
+            created_by: userId,
+            status: 'lead'
+          });
+        } catch (createErr) {
+          if (createErr?.code === 11000) {
+            contact = await Contact.findOne({
+              phone_number: { $in: phoneCandidates },
+              user_id: userId
+            }).lean();
+            if (contact && contact.deleted_at) {
+              await Contact.updateOne({ _id: contact._id }, { $set: { deleted_at: null } });
+            }
+          } else {
+            throw createErr;
+          }
+        }
       }
       if (contact) {
         contactId = contact._id.toString();
