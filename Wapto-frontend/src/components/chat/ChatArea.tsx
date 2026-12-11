@@ -255,14 +255,14 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     });
   };
 
-  const handleDirectSend = (text: string) => {
-    if (!text.trim() || !selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+  const handleDirectSend = (text: string): Promise<void> => {
+    if (!text.trim() || !selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return Promise.resolve();
     const targetPhoneNumberId = currentPhoneNumberId;
     const targetContactId = currentContactId;
     const replySnapshot = replyToMessage?.wa_message_id;
     dispatch(clearReplyToMessage());
 
-    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+    return enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
       try {
         const payload: SendMessagePayload = {
           whatsapp_phone_number_id: targetPhoneNumberId,
@@ -331,14 +331,14 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     }
   };
 
-  const handleLocationSend = (location: { latitude: number; longitude: number; address?: string }) => {
-    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+  const handleLocationSend = (location: { latitude: number; longitude: number; address?: string }): Promise<void> => {
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return Promise.resolve();
     const targetPhoneNumberId = currentPhoneNumberId;
     const targetContactId = currentContactId;
     const replySnapshot = replyToMessage?.wa_message_id;
     dispatch(clearReplyToMessage());
 
-    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+    return enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
       try {
         const payload: SendMessagePayload = {
           whatsapp_phone_number_id: targetPhoneNumberId,
@@ -366,14 +366,14 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     setIsInteractiveModalOpen(true);
   };
 
-  const handleInteractiveSend = (interactivePayload: Partial<SendMessagePayload>) => {
-    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+  const handleInteractiveSend = (interactivePayload: Partial<SendMessagePayload>): Promise<void> => {
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return Promise.resolve();
     const targetPhoneNumberId = currentPhoneNumberId;
     const targetContactId = currentContactId;
     const replySnapshot = replyToMessage?.wa_message_id;
     dispatch(clearReplyToMessage());
 
-    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+    return enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
       try {
         const payload: SendMessagePayload = {
           whatsapp_phone_number_id: targetPhoneNumberId,
@@ -391,13 +391,13 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     });
   };
 
-  const handlePaymentLinkSend = (paymentPayload: Partial<SendMessagePayload>) => {
-    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+  const handlePaymentLinkSend = (paymentPayload: Partial<SendMessagePayload>): Promise<void> => {
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return Promise.resolve();
     const targetPhoneNumberId = currentPhoneNumberId;
     const targetContactId = currentContactId;
     dispatch(clearReplyToMessage());
 
-    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+    return enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
       try {
         const payload: SendMessagePayload = {
           whatsapp_phone_number_id: targetPhoneNumberId,
