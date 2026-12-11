@@ -13,7 +13,7 @@ export const useContactImportSocket = (refetch: () => void) => {
     if (!userId) return;
 
     const handleStarted = (data: { jobId: string; userId: string; totalRecords: number; originalFilename: string }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
 
       toast.loading(`Importing contacts: ${data.originalFilename}...`, {
         id: `import-${data.jobId}`,
@@ -21,7 +21,7 @@ export const useContactImportSocket = (refetch: () => void) => {
     };
 
     const handleProgress = (data: { jobId: string; userId: string; processedCount: number; totalRecords: number; percent: number }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
 
       toast.loading(`Importing: ${data.percent}% (${data.processedCount}/${data.totalRecords})`, {
         id: `import-${data.jobId}`,
@@ -29,7 +29,7 @@ export const useContactImportSocket = (refetch: () => void) => {
     };
 
     const handleCompleted = (data: { jobId: string; userId: string; processedCount: number; errorCount: number }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
 
       toast.success(`Import completed: ${data.processedCount} processed, ${data.errorCount} failed.`, {
         id: `import-${data.jobId}`,
@@ -40,7 +40,7 @@ export const useContactImportSocket = (refetch: () => void) => {
     };
 
     const handleFailed = (data: { jobId: string; userId: string; message: string; error?: string }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
 
       toast.error(`Import failed: ${data.message || data.error || "Unknown error"}`, {
         id: `import-${data.jobId}`,

@@ -25,7 +25,7 @@ export const useContactImportProgress = () => {
       totalRecords: number;
       originalFilename: string;
     }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
       dispatch(
         setImportStarted({
           jobId: data.jobId,
@@ -42,7 +42,7 @@ export const useContactImportProgress = () => {
       totalRecords: number;
       percent: number;
     }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
       dispatch(
         setImportProgress({
           processedCount: data.processedCount,
@@ -58,14 +58,15 @@ export const useContactImportProgress = () => {
       processedCount: number;
       errorCount: number;
       errors?: string[];
+      error_logs?: string[];
       success?: boolean;
     }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
       dispatch(
         setImportCompleted({
           processedCount: data.processedCount,
           errorCount: data.errorCount ?? 0,
-          errors: data.errors ?? [],
+          errors: data.errors ?? data.error_logs ?? [],
         })
       );
     };
@@ -76,7 +77,7 @@ export const useContactImportProgress = () => {
       message: string;
       error?: string;
     }) => {
-      if (data.userId !== userId) return;
+      if (String(data.userId) !== String(userId)) return;
       dispatch(setImportFailed({ message: data.message || data.error || "Unknown error" }));
     };
 

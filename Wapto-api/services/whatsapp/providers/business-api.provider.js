@@ -18,6 +18,7 @@ import {
   isLikelyChatVoiceNote
 } from '../../../utils/whatsapp-voice-mime.js';
 import { normalizeStoredPhone } from '../../../utils/phone-normalization.js';
+import { sendWhatsAppGraphMessage } from '../../../utils/whatsapp-api-sender.js';
 
 
 const WHATSAPP_API_VERSION = 'v22.0';
@@ -443,33 +444,20 @@ export default class BusinessAPIProvider extends BaseProvider {
   }
 
   async sendWhatsAppAPIMessage(params) {
-    const { phone_number_id, access_token, payload } = params;
+    const { phone_number_id, access_token, payload, options = {} } = params;
     console.log("phone_number_id", phone_number_id);
     const apiUrl = `${WHATSAPP_GRAPH_API_APP_URL}/${WHATSAPP_API_VERSION}/${phone_number_id}/messages`;
 
     console.log('Sending WhatsApp API Payload:', JSON.stringify(payload, null, 2));
 
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${access_token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
+    return await sendWhatsAppGraphMessage({
+      phoneNumberId: phone_number_id,
+      accessToken: access_token,
+      payload,
+      apiUrl,
+      context: 'sendWhatsAppAPIMessage',
+      options
     });
-
-    const responseData = await response.json();
-    if (!response.ok) {
-      logWhatsAppGraphError('sendWhatsAppAPIMessage', responseData, response.status, {
-        phone_number_id,
-        to: payload?.to,
-        templateName: payload?.template?.name,
-        hasAccessToken: Boolean(access_token)
-      });
-      throw new Error(`WhatsApp API error: ${formatWhatsAppGraphError(responseData, response.status)}`);
-    }
-
-    return responseData;
   }
 
   async processMediaUpload(params, userId = null) {
@@ -908,11 +896,15 @@ export default class BusinessAPIProvider extends BaseProvider {
       ].filter(Boolean))
     ];
 
-    const contact = await Contact.findOne({
-      phone_number: { $in: contactVariants },
-      $or: [{ user_id: userId }, { created_by: userId }],
-      deleted_at: null
-    });
+    const contactQuery = Contact.findOne(
+      {
+        phone_number: { $in: contactVariants },
+        $or: [{ user_id: userId }, { created_by: userId }],
+        deleted_at: null
+      },
+      '_id phone_number',
+      { lean: true }
+    );
 
     const baseCondition = {
       $or: [
@@ -941,27 +933,50 @@ export default class BusinessAPIProvider extends BaseProvider {
       if (options.end_date) query.wa_timestamp.$lte = options.end_date;
     }
 
-    const messages = await Message.find(query)
-      .sort({ wa_timestamp: 1 })
+    const messagesQuery = Message.find(query)
+      .sort({ wa_timestamp: 1, _id: 1 })
       .populate({
-        path: 'template_id'
+        path: 'template_id',
+        select: 'template_name language category status message_body body_variables header footer_text buttons meta_template_id'
       })
       .populate('submission_id')
       .populate('user_id', 'name')
       .lean();
 
-    let canChat = true;
-    if (contact) {
-      const lastInboundMessage = await Message.findOne({
+    const hasFilters = Boolean(options.search || options.start_date || options.end_date);
+    const lastInboundQuery = hasFilters
+      ? Message.findOne({
         sender_number: { $in: contactVariants },
         recipient_number: { $in: myPhoneVariants },
         deleted_at: null
       })
         .sort({ wa_timestamp: -1 })
-        .lean();
+        .select('wa_timestamp')
+        .lean()
+      : Promise.resolve(null);
 
-      if (lastInboundMessage) {
-        const lastMessageTime = new Date(lastInboundMessage.wa_timestamp);
+    const [contact, messages, filteredLastInbound] = await Promise.all([
+      contactQuery,
+      messagesQuery,
+      lastInboundQuery
+    ]);
+
+    let canChat = true;
+    if (contact) {
+      let lastInboundTimestamp = filteredLastInbound?.wa_timestamp || null;
+      if (!hasFilters) {
+        const myPhoneSet = new Set(myPhoneVariants);
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const m = messages[i];
+          if (m.direction === 'inbound' || (myPhoneSet.has(m.recipient_number) && !myPhoneSet.has(m.sender_number))) {
+            lastInboundTimestamp = m.wa_timestamp;
+            break;
+          }
+        }
+      }
+
+      if (lastInboundTimestamp) {
+        const lastMessageTime = new Date(lastInboundTimestamp);
         const currentTime = new Date();
         const timeDifference = currentTime - lastMessageTime;
         const twentyFourHours = 24 * 60 * 60 * 1000;
@@ -1042,73 +1057,88 @@ export default class BusinessAPIProvider extends BaseProvider {
       ].filter(Boolean))
     ];
 
-    const sentMessages = await Message.distinct('recipient_number', {
-      sender_number: { $in: myPhoneVariants },
-      recipient_number: { $ne: null },
-      deleted_at: null
-    });
+    const messageProjection = {
+      _id: '$_id',
+      content: '$content',
+      message_type: '$message_type',
+      file_url: '$file_url',
+      direction: '$direction',
+      from_me: '$from_me',
+      wa_timestamp: '$wa_timestamp',
+      is_seen: '$is_seen',
+      read_status: '$read_status'
+    };
 
-    const receivedMessages = await Message.distinct('sender_number', {
-      recipient_number: { $in: myPhoneVariants },
-      sender_number: { $ne: null },
-      deleted_at: null
-    });
-
-    const allContactNumbers = [
-      ...new Set([
-        ...sentMessages.filter(Boolean),
-        ...receivedMessages.filter(Boolean)
+    const [outboundLatest, inboundLatest] = await Promise.all([
+      Message.aggregate([
+        {
+          $match: {
+            sender_number: { $in: myPhoneVariants },
+            recipient_number: { $ne: null },
+            deleted_at: null
+          }
+        },
+        { $sort: { wa_timestamp: -1, _id: -1 } },
+        { $group: { _id: '$recipient_number', doc: { $first: messageProjection } } }
+      ]),
+      Message.aggregate([
+        {
+          $match: {
+            recipient_number: { $in: myPhoneVariants },
+            sender_number: { $ne: null },
+            deleted_at: null
+          }
+        },
+        { $sort: { wa_timestamp: -1, _id: -1 } },
+        { $group: { _id: '$sender_number', doc: { $first: messageProjection } } }
       ])
-    ].filter(number => number && !myPhoneVariants.includes(number));
+    ]);
 
-    const recentChats = await Promise.all(
-      allContactNumbers.map(async (contactNumber) => {
-        const normContact = normalizeStoredPhone(contactNumber);
-        const contactVariants = [
-          ...new Set([
-            contactNumber,
-            normContact,
-            normContact ? '+' + normContact : null
-          ].filter(Boolean))
-        ];
-
-        const lastMessage = await Message.findOne({
-          $or: [
-            {
-              sender_number: { $in: myPhoneVariants },
-              recipient_number: { $in: contactVariants },
-              deleted_at: null
-            },
-            {
-              sender_number: { $in: contactVariants },
-              recipient_number: { $in: myPhoneVariants },
-              deleted_at: null
-            }
-          ]
-        })
-          .sort({ wa_timestamp: -1 })
-          .lean();
-
-        return {
-          contact: {
-            number: contactNumber,
-            name: contactNumber,
-            avatar: null
-          },
-          lastMessage: lastMessage ? {
-            id: lastMessage._id.toString(),
-            content: lastMessage.content,
-            messageType: lastMessage.message_type,
-            fileUrl: lastMessage.file_url,
-            direction: lastMessage.direction,
-            fromMe: lastMessage.from_me,
-            createdAt: lastMessage.wa_timestamp,
-            is_seen: lastMessage.is_seen || false,
-            read_status: lastMessage.read_status || 'unread'
-          } : null
-        };
-      })
+    const myPhoneSet = new Set(myPhoneVariants);
+    const myNormPhoneSet = new Set(
+      myPhoneVariants.map((n) => normalizeStoredPhone(n)).filter(Boolean)
     );
+    const latestByPeer = new Map();
+
+    for (const row of [...outboundLatest, ...inboundLatest]) {
+      const peerNumber = row?._id;
+      const doc = row?.doc;
+      if (!peerNumber || !doc) continue;
+      const normPeer = normalizeStoredPhone(peerNumber) || peerNumber;
+      if (myPhoneSet.has(peerNumber) || myNormPhoneSet.has(normPeer)) continue;
+
+      const existing = latestByPeer.get(normPeer);
+      const docTime = doc.wa_timestamp ? new Date(doc.wa_timestamp).getTime() : 0;
+      const existingTime = existing?.doc?.wa_timestamp
+        ? new Date(existing.doc.wa_timestamp).getTime()
+        : -1;
+
+      if (!existing || docTime >= existingTime) {
+        latestByPeer.set(normPeer, {
+          contactNumber: peerNumber,
+          doc
+        });
+      }
+    }
+
+    const recentChats = Array.from(latestByPeer.values()).map(({ contactNumber, doc: lastMessage }) => ({
+      contact: {
+        number: contactNumber,
+        name: contactNumber,
+        avatar: null
+      },
+      lastMessage: {
+        id: lastMessage._id.toString(),
+        content: lastMessage.content,
+        messageType: lastMessage.message_type,
+        fileUrl: lastMessage.file_url,
+        direction: lastMessage.direction,
+        fromMe: lastMessage.from_me,
+        createdAt: lastMessage.wa_timestamp,
+        is_seen: lastMessage.is_seen || false,
+        read_status: lastMessage.read_status || 'unread'
+      }
+    }));
 
     return recentChats.sort((a, b) => {
       if (!a.lastMessage && !b.lastMessage) return 0;

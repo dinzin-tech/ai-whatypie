@@ -32,7 +32,7 @@ export const formatWhatsAppGraphError = (responseData, httpStatus) => {
 export const logWhatsAppGraphError = (context, responseData, httpStatus, extra = {}) => {
   const e = extractWhatsAppGraphError(responseData, httpStatus);
   console.error('[WhatsAppAPI] Graph API error', {
-    ...context,
+    context,
     ...extra,
     httpStatus: e.httpStatus,
     code: e.code,

@@ -130,7 +130,9 @@ const contactSchema = new mongoose.Schema({
 
 contactSchema.index({ phone_number: 1, user_id: 1 }, { unique: true });
 contactSchema.index({ user_id: 1 });
+contactSchema.index({ user_id: 1, deleted_at: 1 });
 contactSchema.index({ created_by: 1 });
+contactSchema.index({ created_by: 1, deleted_at: 1 });
 contactSchema.index({ assigned_to: 1 });
 contactSchema.index({ tags: 1 });
 contactSchema.index({ segments: 1 });

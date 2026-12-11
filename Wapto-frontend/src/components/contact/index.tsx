@@ -242,7 +242,7 @@ const ContactPage = () => {
       toast.info(result?.message || "Import started. You can track progress in the background.");
       setImportModalOpen(false);
     } catch (error: any) {
-      toast.error(error?.data?.message || "Failed to import contacts");
+      toast.error(error?.data?.message || error?.data?.error || error?.message || "Failed to import contacts");
     }
   };
 

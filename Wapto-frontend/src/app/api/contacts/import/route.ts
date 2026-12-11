@@ -19,7 +19,18 @@ export async function POST(request: NextRequest) {
       body: formData,
     });
 
-    const data = await response.json();
+    const rawText = await response.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { message: rawText || "Invalid response from backend" };
+    }
+
+    if (!response.ok && !data.message && data.error) {
+      data.message = data.error;
+    }
+
     return NextResponse.json(data, { status: response.status });
   } catch (error) {
     console.error("Import contacts error:", error);

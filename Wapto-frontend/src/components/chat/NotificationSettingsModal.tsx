@@ -10,26 +10,17 @@ import { useGetUserSettingsQuery, useUpdateUserSettingsMutation } from "@/src/re
 import { toast } from "sonner";
 import { cn } from "@/src/lib/utils";
 import { Label } from "@/src/elements/ui/label";
+import { NOTIFICATION_TONES } from "@/src/constants/notifications";
+import { useAppDispatch } from "@/src/redux/hooks";
+import { setUserSetting } from "@/src/redux/reducers/settingSlice";
 
 interface NotificationSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-const TONES = [
-  { id: "default", name: "Default Tone", file: "/assets/sounds/default.mp3" },
-  { id: "bell", name: "Classic Bell", file: "/assets/sounds/bell.mp3" },
-  { id: "glass", name: "Glass Clink", file: "/assets/sounds/glass.mp3" },
-  { id: "glass_clink", name: "Wine Glass Clink", file: "/assets/sounds/glass2.mp3" },
-  { id: "pop", name: "Bubble Pop", file: "/assets/sounds/pop.mp3" },
-  { id: "happy_bells", name: "Happy Bells", file: "/assets/sounds/happy_bells.mp3" },
-  { id: "ping", name: "Digital", file: "/assets/sounds/software.mp3" },
-  { id: "positive", name: "Positive", file: "/assets/sounds/positive.mp3" },
-  { id: "magic_marimba", name: "Magic Marimba", file: "/assets/sounds/magic_marimba.mp3" },
-  { id: "arabian_mystery_harp", name: "Arabian Mystery Harp", file: "/assets/sounds/arabian_mystery_harp.mp3" },
-];
-
 export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({ isOpen, onClose }) => {
+  const dispatch = useAppDispatch();
   const { permission, requestPermission } = useNotifications();
   const { data: userSettings, refetch } = useGetUserSettingsQuery();
   const [updateSettings, { isLoading: isUpdating }] = useUpdateUserSettingsMutation();
@@ -52,6 +43,18 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
         notification_tone: selectedTone,
         notifications_enabled: !isDND,
       } as any).unwrap();
+      if (userSettings) {
+        dispatch(
+          setUserSetting({
+            ...userSettings,
+            data: {
+              ...(userSettings.data || {}),
+              notification_tone: selectedTone,
+              notifications_enabled: !isDND,
+            },
+          } as any)
+        );
+      }
       toast.success("Notification settings saved");
       refetch();
       onClose();
@@ -113,7 +116,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
           <div className="space-y-2">
             <Label className="text-xs font-bold text-slate-400 uppercase tracking-wider">Notification Sounds</Label>
             <div className="grid sm:grid-cols-2 grid-cols-1 gap-2 pr-1">
-              {TONES.map((tone) => (
+              {NOTIFICATION_TONES.map((tone) => (
                 <div key={tone.id} onClick={() => setSelectedTone(tone.id)} className={cn("flex items-center justify-between p-3 rounded-lg border cursor-pointer transition-all group", selectedTone === tone.id ? "bg-primary/5 border-primary dark:bg-primary/10" : "bg-transparent border-slate-100 dark:border-(--card-border-color) hover:bg-slate-50 dark:hover:bg-(--table-hover)")}>
                   <div className="flex items-center gap-3">
                     <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center transition-all", selectedTone === tone.id ? "bg-primary text-white" : "bg-slate-100 dark:bg-(--dark-body) text-slate-400")}>

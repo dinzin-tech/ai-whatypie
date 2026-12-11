@@ -44,6 +44,22 @@ export const handleWebhookVerification = async (req, res) => {
 
 const PHONE_CONFIG_CACHE = new Map();
 const PHONE_CONFIG_TTL_MS = 60 * 1000;
+const downstreamSenderQueues = new Map();
+
+const enqueueDownstreamWork = (senderKey, taskFn) => {
+  const key = String(senderKey || 'default');
+  const prev = downstreamSenderQueues.get(key) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(taskFn)
+    .finally(() => {
+      if (downstreamSenderQueues.get(key) === next) {
+        downstreamSenderQueues.delete(key);
+      }
+    });
+  downstreamSenderQueues.set(key, next);
+  return next;
+};
 const ALLOWED_MESSAGE_TYPES = new Set([
   'text', 'link', 'image', 'sticker', 'file', 'video', 'poll', 'form',
   'system', 'call', 'document', 'audio', 'location', 'interactive',
@@ -430,11 +446,14 @@ const processDownstreamInboundTasks = async ({
     const wabaId = whatsappPhoneNumber.waba_id._id || whatsappPhoneNumber.waba_id;
     const config = await WabaConfiguration.findOne({ waba_id: wabaId });
 
-    contactDoc.last_incoming_message_at = new Date();
+    const nowIncoming = new Date();
+    contactDoc.last_incoming_message_at = nowIncoming;
+    const contactUpdate = { last_incoming_message_at: nowIncoming };
     if (!contactDoc.user_id) {
       contactDoc.user_id = whatsappPhoneNumber.user_id;
+      contactUpdate.user_id = whatsappPhoneNumber.user_id;
     }
-    await contactDoc.save();
+    await Contact.updateOne({ _id: contactDoc._id }, { $set: contactUpdate });
 
     const chatAssignment = await db.ChatAssignment.findOne({
       sender_number: { $in: [...new Set([message.from, senderPhone, senderPhone ? `+${senderPhone}` : null].filter(Boolean))] },
@@ -846,9 +865,13 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
         };
 
         if (options?.deferDownstream) {
-          // Dispatch downstream automation/chatbot work asynchronously so slow replies never block subsequent inbound messages
+          // Dispatch downstream automation/chatbot work asynchronously per sender so slow replies
+          // never block webhook ingestion while rapid back-to-back messages stay ordered.
+          const downstreamKey = `${value.metadata?.phone_number_id || ''}:${senderPhone}`;
           setImmediate(() => {
-            processDownstreamInboundTasks(downstreamPayload).catch((downstreamErr) => {
+            enqueueDownstreamWork(downstreamKey, () =>
+              processDownstreamInboundTasks(downstreamPayload)
+            ).catch((downstreamErr) => {
               console.error('[Webhook] Error in async downstream inbound tasks:', downstreamErr);
             });
           });

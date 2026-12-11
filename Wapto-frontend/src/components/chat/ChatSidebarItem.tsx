@@ -31,6 +31,7 @@ const ChatSidebarItem: React.FC<ChatSidebarItemProps> = ({ chat, isSelected, isS
   const { isCustom } = useChatTheme();
   const contact = chat.contact;
   const lastMessage = chat.lastMessage;
+  const hasUnread = Number(lastMessage.unreadCount || (chat as any).unread_count || 0) > 0;
   const { userSetting } = useAppSelector((state) => state.setting);
   const userSettingData = userSetting?.data;
   const finalColor = userSettingData?.theme_color == "null" ? "var(--primary)" : "var(--chat-theme-color)";
@@ -88,7 +89,7 @@ const ChatSidebarItem: React.FC<ChatSidebarItemProps> = ({ chat, isSelected, isS
             <div className="flex items-center gap-1">
               {!isSelectionMode && (
                 <>
-                  <span className={cn("text-[11px] whitespace-nowrap", lastMessage.unreadCount ? "text-emerald-600 font-bold" : "text-slate-500 dark:text-gray-400")}>{lastMessage.createdAt ? new Date(lastMessage.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Now"}</span>
+                  <span className={cn("text-[11px] whitespace-nowrap", hasUnread ? "text-emerald-600 font-bold" : "text-slate-500 dark:text-gray-400")}>{lastMessage.createdAt ? new Date(lastMessage.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Now"}</span>
                   <ChatListItemDropdown contactId={contact.id} contactName={contact.name} contactNumber={contact.number} phoneNumberId={selectedPhoneNumberId} />
                 </>
               )}
@@ -100,7 +101,7 @@ const ChatSidebarItem: React.FC<ChatSidebarItemProps> = ({ chat, isSelected, isS
             </div>
           </div>
           <div className="flex justify-between items-center gap-2">
-            <p className={cn("text-xs truncate max-w-45", lastMessage.unreadCount ? "text-slate-900 dark:text-white font-medium" : "text-slate-500 dark:text-gray-500")}>{lastMessage.messageType === "location" ? parsedLocation?.address : lastMessage?.content || "No messages yet"}</p>
+            <p className={cn("text-xs truncate max-w-45", hasUnread ? "text-slate-900 dark:text-white font-medium" : "text-slate-500 dark:text-gray-500")}>{lastMessage.messageType === "location" ? parsedLocation?.address : lastMessage?.content || "No messages yet"}</p>
           </div>
         </div>
       </div>

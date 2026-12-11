@@ -209,11 +209,16 @@ export const chatApi = baseApi.injectEndpoints({
           const { data: response } = await queryFulfilled;
           dispatch(chatApi.util.invalidateTags(["Chats"]));
 
-          // If it's a payment link, update the optimistic message with the real URL
-          if (response?.data?.payment_link && !(payload instanceof FormData) && payload.messageType === "payment_link") {
-            const { amount, currency, description } = payload;
-            const realContent = `💳 *Payment Required*\n\n*Description:* ${description}\n*Amount:* ${currency} ${amount}\n\nPlease complete your payment using the link below:\n${response.data.payment_link}\n\n_This link is secure and unique to you._`;
+          const serverMsg = response?.data;
+          const isPaymentLink = response?.data?.payment_link && !(payload instanceof FormData) && payload.messageType === "payment_link";
+          const realPaymentContent = isPaymentLink
+            ? (() => {
+                const { amount, currency, description } = payload as any;
+                return `💳 *Payment Required*\n\n*Description:* ${description}\n*Amount:* ${currency} ${amount}\n\nPlease complete your payment using the link below:\n${response.data.payment_link}\n\n_This link is secure and unique to you._`;
+              })()
+            : null;
 
+          if (tempMessageId && (serverMsg?.id || realPaymentContent)) {
             dispatch(
               chatApi.util.updateQueryData(
                 "getMessages",
@@ -226,7 +231,28 @@ export const chatApi = baseApi.injectEndpoints({
                     for (const group of dateGroup.messageGroups) {
                       const msg = group.messages.find((m) => m.id === tempMessageId);
                       if (msg) {
-                        msg.content = realContent;
+                        if (serverMsg?.id) {
+                          const alreadySynced = dateGroup.messageGroups.some((g) => g.messages.some((existing) => existing.id === serverMsg.id));
+                          if (!alreadySynced) {
+                            msg.id = serverMsg.id;
+                          }
+                        }
+                        if (serverMsg?.wa_message_id) {
+                          (msg as any).wa_message_id = serverMsg.wa_message_id;
+                        }
+                        if (serverMsg) {
+                          msg.wa_status = serverMsg.wa_status || "sent";
+                          msg.delivery_status = serverMsg.delivery_status || "sent";
+                          if (serverMsg.wa_timestamp || serverMsg.created_at) {
+                            msg.createdAt = serverMsg.wa_timestamp || serverMsg.created_at;
+                          }
+                          if (serverMsg.file_url !== undefined) {
+                            msg.fileUrl = serverMsg.file_url;
+                          }
+                        }
+                        if (realPaymentContent) {
+                          msg.content = realPaymentContent;
+                        }
                         return;
                       }
                     }

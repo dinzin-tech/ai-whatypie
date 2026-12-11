@@ -85,6 +85,18 @@ async function getDynamicSettings() {
   return { allowedTypes, limits };
 }
 
+function resolveExtension(file) {
+  const origExt = path.extname(file?.originalname || '').replace(/^\./, '').toLowerCase();
+  // Browsers on Windows often upload .csv files as application/vnd.ms-excel or application/octet-stream
+  if (origExt && ['csv', 'xlsx', 'xls'].includes(origExt)) {
+    return origExt;
+  }
+  if (mimeToExtension[file?.mimetype]) {
+    return mimeToExtension[file.mimetype];
+  }
+  return origExt || 'bin';
+}
+
 function createUploader(subfolder = '') {
   const storage = multer.diskStorage({
     destination: (req, file, cb) => {
@@ -93,7 +105,7 @@ function createUploader(subfolder = '') {
       cb(null, uploadPath);
     },
     filename: (req, file, cb) => {
-      const ext = mimeToExtension[file.mimetype] || path.extname(file.originalname) || '.bin';
+      const ext = resolveExtension(file);
       const typePrefix = getTypePrefix(file.mimetype);
       const timestamp = Date.now();
       const randomString = Math.random().toString(36).substring(2, 8);
@@ -104,20 +116,25 @@ function createUploader(subfolder = '') {
   return storage;
 };
 
-const asyncFileFilter = async (req, file, cb) => {
+const asyncFileFilter = async (req, file, cb, subfolder = '') => {
+  const ext = resolveExtension(file);
+  if (subfolder === 'imports' && ['csv', 'xlsx', 'xls'].includes(ext)) {
+    return cb(null, true);
+  }
   const { allowedTypes } = await getDynamicSettings();
-  const ext = mimeToExtension[file.mimetype] || path.extname(file.originalname).slice(1).toLowerCase();
 
   if (allowedTypes.includes(ext)) cb(null, true);
  	else cb(new Error(`File type '${ext}' not allowed.`), false);
 };
 
-const fileFilter = (req, file, cb) => {
-  asyncFileFilter(req, file, cb).catch((err) => {
+const createFileFilter = (subfolder = '') => (req, file, cb) => {
+  asyncFileFilter(req, file, cb, subfolder).catch((err) => {
     console.error('File filter error:', err);
     cb(new Error('File validation failed.'), false);
   });
 };
+
+const fileFilter = createFileFilter('');
 
 const checkUserStorageLimit = async (req, files) => {
   const userId = req.user?.owner_id;
@@ -152,7 +169,7 @@ function uploader(subfolder = '') {
 
       req._dynamicUploader = multer({
         storage: createUploader(subfolder),
-        fileFilter,
+        fileFilter: createFileFilter(subfolder),
         limits: { fileSize: maxGlobalSize, files: limits.multiple || 10 },
       });
 
@@ -348,7 +365,7 @@ const uploadSingle = (subfolder = '', fieldName = 'file', isStatus = false) => {
 
     const upload = multer({
       storage,
-      fileFilter,
+      fileFilter: createFileFilter(subfolder),
       limits: {
         fileSize: fileSizeLimit,
         files: 1
@@ -356,26 +373,44 @@ const uploadSingle = (subfolder = '', fieldName = 'file', isStatus = false) => {
     }).single(fieldName);
 
     upload(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message });
+      if (err) {
+        return res.status(400).json({
+          success: false,
+          message: err.message || 'File upload failed',
+          error: err.message || 'File upload failed'
+        });
+      }
 
       if (req.file) {
         const file = req.file;
+        const diskPath = path.resolve(file.path || path.join(file.destination || baseUploadDir, file.filename));
+        file.localPath = diskPath;
+
         try {
           const fileType = getTypePrefix(file.mimetype);
           const maxSize = isStatus ? MAX_STATUS_FILE_SIZE : limits[fileType] || limits.file;
           
           if (file.size > maxSize) {
-            if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+            if (fs.existsSync(diskPath)) fs.unlinkSync(diskPath);
             return res.status(400).json({ message: `${file.originalname} file is too large.`});
           }
 
           if(isStatus && !['image', 'video'].includes(fileType)) {
-            fs.unlinkSync(file.path);
+            if (fs.existsSync(diskPath)) fs.unlinkSync(diskPath);
             return res.status(400).json({ message: 'Only image and video files are allowed for status.'});
           }
           await checkUserStorageLimit(req, [file]);
         } catch (error) {
-          return res.status(400).json({ error: error.message });
+          return res.status(400).json({
+            success: false,
+            message: error.message,
+            error: error.message
+          });
+        }
+
+        if (subfolder === 'imports') {
+          file.path = diskPath;
+          return next();
         }
 
         const setting = await Setting.findOne({ is_aws_s3_enabled: true }).select('aws_access_key_id aws_secret_access_key aws_region aws_s3_bucket is_aws_s3_enabled').lean();

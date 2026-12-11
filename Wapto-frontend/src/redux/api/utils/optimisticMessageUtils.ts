@@ -58,7 +58,7 @@ export const createOptimisticMessage = (payload: SendMessagePayload | FormData, 
     is_delivered: false,
     is_seen: false,
     seen_at: null,
-    wa_status: null,
+    wa_status: "pending",
     direction: "outbound",
     reply_message,
     sender: {

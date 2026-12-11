@@ -8,6 +8,7 @@ import { saveBufferLocally } from '../utils/whatsapp-message-handler.js';
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
+import { sendWhatsAppGraphMessage } from '../utils/whatsapp-api-sender.js';
 
 
 const WHATSAPP_API_VERSION = 'v19.0';
@@ -117,24 +118,13 @@ const sendWhatsAppAPIMessage = async (params) => {
 
   const apiUrl = `${WHATSAPP_GRAPH_API_APP_URL}/${WHATSAPP_API_VERSION}/${phoneNumberId}/messages`;
 
-  const response = await fetch(apiUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(payload)
+  return await sendWhatsAppGraphMessage({
+    phoneNumberId,
+    accessToken,
+    payload,
+    apiUrl,
+    context: 'whatsappConnection.sendWhatsAppAPIMessage'
   });
-
-  const responseData = await response.json();
-
-  if (!response.ok) {
-    throw new Error(
-      `WhatsApp API error: ${responseData.error?.message || 'Unknown error'}`
-    );
-  }
-
-  return responseData;
 };
 
 

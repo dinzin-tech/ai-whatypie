@@ -155,7 +155,7 @@ const ChatSidebar = () => {
   });
 
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
-  const isInitialLoading = !isRehydrated || isLoadingPhones || (phoneNumbers.length > 0 && !selectedPhoneNumberId) || isLoading;
+  const isInitialLoading = (!isRehydrated && !selectedPhoneNumberId) || (!chatsData && (isLoadingPhones || (phoneNumbers.length > 0 && !selectedPhoneNumberId) || isLoading));
 
   return (
     <div className="[@media(max-width:1024px)]:z-50 w-full max-w-[320px] sm:min-w-[320px] sm:max-w-[320px] border rounded-lg border-gray-100 dark:border-(--card-border-color) flex flex-col bg-white dark:bg-(--card-color)! [@media(max-width:639px)]:left-0! [@media(max-width:639px)]:h-[calc(100vh-107px)]!  [@media(max-width:991px)]:absolute [@media(max-width:991px)]:bg-white dark:[@media(max-width:991px)]:bg-(--page-body-bg) [@media(max-width:991px)]:left-0 [@media(max-width:991px)]:h-[calc(100vh-82px-16px-16px)]" style={{ backgroundColor: userSettingData?.bg_color == "null" ? "var(--background)" : userSettingData?.bg_color ? "color-mix(in srgb, var(--chat-theme-color) , white 92%)" : "var(--chat-bg-color)" }}>
@@ -286,7 +286,7 @@ const ChatSidebar = () => {
             <p>No chats found</p>
           </div>
         ) : (
-          sortedChats.map((chat: RecentChatResponseItem, index: number) => <ChatSidebarItem key={index} chat={chat} isSelected={selectedContactIds.includes(chat.contact.id)} isSelectionMode={isSelectionMode} selectedChatId={selectedChatId} isAgent={isAgent} user={user} app_name={app_name || "W"} selectedPhoneNumberId={selectedPhoneNumberId || ""} onSelect={handleSelectChat} onToggleSelection={handleToggleChatSelection} onTogglePin={handleTogglePin} />)
+          sortedChats.map((chat: RecentChatResponseItem, index: number) => <ChatSidebarItem key={chat.contact.id || chat.contact.number || index} chat={chat} isSelected={selectedContactIds.includes(chat.contact.id)} isSelectionMode={isSelectionMode} selectedChatId={selectedChatId} isAgent={isAgent} user={user} app_name={app_name || "W"} selectedPhoneNumberId={selectedPhoneNumberId || ""} onSelect={handleSelectChat} onToggleSelection={handleToggleChatSelection} onTogglePin={handleTogglePin} />)
         )}
       </div>
       <ChatFilterModal isOpen={isFilterModalOpen} onClose={() => setIsFilterModalOpen(false)} onApply={setFilters} initialFilters={filters} />

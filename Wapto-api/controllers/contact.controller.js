@@ -175,52 +175,75 @@ const validateCustomFields = async (customFields = {}, userId) => {
 };
 
 export const importContactsFromCSV = async (req, res) => {
+  let importJob = null;
+  let resolvedFilepath = null;
   try {
     if (!req.file) {
       return res.status(400).json({
         success: false,
-        message: 'CSV file is required'
+        message: 'CSV or Excel file is required'
       });
     }
 
-    const { originalname, path: filepath } = req.file;
+    const { originalname, path: filepath, localPath } = req.file;
+    resolvedFilepath = localPath || (filepath && filepath.startsWith('/uploads/')
+      ? path.resolve(process.cwd(), filepath.replace(/^\/+/, ''))
+      : filepath);
 
-    const fileExt = originalname.split('.').pop().toLowerCase();
-    if (fileExt !== 'csv' && fileExt !== 'xlsx' && fileExt !== 'xls') {
+    const fileExt = path.extname(originalname || '').replace(/^\./, '').toLowerCase();
+    if (!['csv', 'xlsx', 'xls'].includes(fileExt)) {
+      if (resolvedFilepath && fs.existsSync(resolvedFilepath)) {
+        try { fs.unlinkSync(resolvedFilepath); } catch (_) {}
+      }
       return res.status(400).json({
         success: false,
-        message: 'Only CSV and Excel files are allowed'
+        message: 'Only CSV and Excel (.xlsx, .xls) files are allowed'
       });
     }
 
-    const userId = req.user.id;
+    const ownerUserId = req.user.owner_id || req.user.id;
+    const notifyUserId = req.user.id || ownerUserId;
 
-    const importJob = await ImportJob.create({
-      user_id: userId,
+    importJob = await ImportJob.create({
+      user_id: ownerUserId,
       original_filename: originalname,
       status: 'pending'
     });
 
     const contactImportQueue = getContactImportQueue();
     const job = await contactImportQueue.add('import-contacts', {
-      userId,
-      filepath,
+      userId: ownerUserId,
+      notifyUserId,
+      filepath: resolvedFilepath,
       originalFilename: originalname,
+      fileExt,
       importJobId: importJob._id,
       timestamp: new Date().toISOString()
     }, {
-      jobId: `import-${userId}-${Date.now()}`
+      jobId: `import-${ownerUserId}-${Date.now()}`
     });
 
 
     return res.status(202).json({
       success: true,
       message: 'Contact import initiated. Processing in background.',
-      jobId: job.id
+      jobId: job.id,
+      importJobId: importJob._id
     });
 
   } catch (error) {
     console.error('Error initiating contact import:', error);
+    if (importJob?._id) {
+      try {
+        await ImportJob.findByIdAndUpdate(importJob._id, {
+          status: 'failed',
+          error_logs: [error.message]
+        });
+      } catch (_) {}
+    }
+    if (resolvedFilepath && fs.existsSync(resolvedFilepath)) {
+      try { fs.unlinkSync(resolvedFilepath); } catch (_) {}
+    }
     return res.status(500).json({
       success: false,
       message: 'Failed to initiate contact import',

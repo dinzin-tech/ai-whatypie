@@ -145,6 +145,9 @@ const messageSchema = new mongoose.Schema({
 });
 
 messageSchema.index({ recipient_number: 1, created_at: 1 });
+messageSchema.index({ sender_number: 1, deleted_at: 1, wa_timestamp: -1 });
+messageSchema.index({ recipient_number: 1, deleted_at: 1, wa_timestamp: -1 });
+messageSchema.index({ wa_message_id: 1 });
 messageSchema.index({ parent_id: 1 });
 messageSchema.index({ sender_number: 1 });
 messageSchema.index({ message_type: 1 });

@@ -33,10 +33,24 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const data = await response.json();
+    const rawBody = await response.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      data = { message: rawBody || "Invalid response from backend" };
+    }
 
     if (!response.ok) {
-      return NextResponse.json({ message: data.message || "send whatsapp failed" }, { status: response.status });
+      const errorMsg = (data.error as string) || (data.message as string) || "send whatsapp failed";
+      return NextResponse.json(
+        {
+          message: (data.message as string) || errorMsg,
+          error: errorMsg,
+          details: data.details,
+        },
+        { status: response.status }
+      );
     }
 
     return NextResponse.json(data, { status: 200 });

@@ -467,12 +467,56 @@ export const sendMessage = async (req, res) => {
       wa_timestamp: savedMessage.wa_timestamp,
       is_delivered: savedMessage.is_delivered,
       is_seen: savedMessage.is_seen,
+      wa_status: savedMessage.wa_status || 'sent',
+      delivery_status: savedMessage.delivery_status || 'sent',
       provider: savedMessage.provider,
       reply_message_id: savedMessage.reply_message_id,
       reaction_message_id: savedMessage.reaction_message_id,
       created_at: savedMessage.created_at,
       updated_at: savedMessage.updated_at
     };
+
+    const io = req.app?.get?.('io');
+    if (io && savedMessage.message_type !== 'reaction') {
+      try {
+        io.emit('whatsapp:message', {
+          id: savedMessage._id.toString(),
+          content: savedMessage.content,
+          interactiveData: savedMessage.interactive_data || null,
+          messageType: savedMessage.message_type,
+          fileUrl: savedMessage.file_url || null,
+          template: null,
+          createdAt: savedMessage.wa_timestamp || savedMessage.created_at,
+          can_chat: true,
+          delivered_at: savedMessage.delivered_at || null,
+          delivery_status: savedMessage.delivery_status || 'sent',
+          is_delivered: savedMessage.is_delivered || false,
+          is_seen: savedMessage.is_seen || false,
+          seen_at: savedMessage.seen_at || null,
+          wa_status: savedMessage.wa_status || 'sent',
+          wa_message_id: savedMessage.wa_message_id || null,
+          direction: savedMessage.direction || 'outbound',
+          reply_message_id: savedMessage.reply_message_id || null,
+          reaction_message_id: savedMessage.reaction_message_id || null,
+          contact_id: savedMessage.contact_id ? savedMessage.contact_id.toString() : contactId?.toString(),
+          sender: {
+            id: savedMessage.sender_number,
+            name: savedMessage.sender_number,
+            contact_id: savedMessage.contact_id ? savedMessage.contact_id.toString() : contactId?.toString()
+          },
+          recipient: {
+            id: savedMessage.recipient_number,
+            name: savedMessage.recipient_number
+          },
+          submission_id: savedMessage.submission_id || null,
+          fields: [],
+          user_id: savedMessage.user_id ? savedMessage.user_id.toString() : userId?.toString(),
+          whatsapp_phone_number_id: whatsappPhoneNumberId?.toString()
+        });
+      } catch (emitErr) {
+        console.error('[sendMessage] Error emitting whatsapp:message:', emitErr);
+      }
+    }
 
     return res.json({
       success: true,
@@ -799,7 +843,13 @@ export const getMessages = async (req, res) => {
       resolvedWhatsappPhoneNumberId = primaryPhoneNumber._id.toString();
     }
 
-    const contact = await Contact.findById(contactId);
+    const [contact, whatsappPhoneNumberRaw] = await Promise.all([
+      Contact.findById(contactId).lean(),
+      WhatsappPhoneNumber.findById(resolvedWhatsappPhoneNumberId)
+        .populate('waba_id')
+        .lean()
+    ]);
+
     if (!contact) {
       return res.status(404).json({
         success: false,
@@ -807,9 +857,7 @@ export const getMessages = async (req, res) => {
       });
     }
 
-    let whatsappPhoneNumber = await WhatsappPhoneNumber.findById(resolvedWhatsappPhoneNumberId)
-      .populate('waba_id')
-      .lean();
+    let whatsappPhoneNumber = whatsappPhoneNumberRaw;
 
     if (!whatsappPhoneNumber || !whatsappPhoneNumber.waba_id) {
       return res.status(404).json({
@@ -1409,11 +1457,29 @@ export const getRecentChats = async (req, res) => {
     }
 
     if (filteredChats.length > 0) {
+      const normMyPhone = normalizeStoredPhone(myPhoneNumber);
+      const myPhoneVariants = [
+        ...new Set([
+          myPhoneNumber,
+          normMyPhone,
+          normMyPhone ? `+${normMyPhone}` : null
+        ].filter(Boolean))
+      ];
+      const peerSenderVariants = [
+        ...new Set(
+          filteredChats.flatMap((c) => {
+            const num = c.contact?.number;
+            const norm = normalizeStoredPhone(num);
+            return [num, norm, norm ? `+${norm}` : null].filter(Boolean);
+          })
+        )
+      ];
+
       const unreadCounts = await Message.aggregate([
         {
           $match: {
-            recipient_number: myPhoneNumber,
-            sender_number: { $in: filteredChats.map(c => c.contact.number) },
+            recipient_number: { $in: myPhoneVariants },
+            sender_number: { $in: peerSenderVariants },
             deleted_at: null,
             $or: [
               { is_seen: false },
@@ -1430,14 +1496,27 @@ export const getRecentChats = async (req, res) => {
       ]);
 
       const unreadCountMap = unreadCounts.reduce((acc, item) => {
-        acc[item._id] = item.count;
+        const normSender = normalizeStoredPhone(item._id) || item._id;
+        acc[item._id] = (acc[item._id] || 0) + item.count;
+        acc[normSender] = (acc[normSender] || 0) + item.count;
         return acc;
       }, {});
 
-      filteredChats = filteredChats.map(chat => ({
-        ...chat,
-        unread_count: unreadCountMap[chat.contact.number] || 0
-      }));
+      filteredChats = filteredChats.map(chat => {
+        const num = chat.contact.number;
+        const normNum = normalizeStoredPhone(num) || num;
+        const unreadTotal = unreadCountMap[normNum] ?? unreadCountMap[num] ?? 0;
+        return {
+          ...chat,
+          unread_count: unreadTotal,
+          lastMessage: chat.lastMessage
+            ? {
+                ...chat.lastMessage,
+                unreadCount: unreadTotal > 0 ? String(unreadTotal) : undefined
+              }
+            : chat.lastMessage
+        };
+      });
     }
 
     return res.json({

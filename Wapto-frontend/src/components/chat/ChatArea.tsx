@@ -104,6 +104,21 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
   const [sendMessage, { isLoading: isSending }] = useSendMessageMutation();
   const [createAttachment] = useCreateAttachmentMutation();
   const [updateStatus, { isLoading: isStatusUpdating }] = useUpdateChatStatusMutation();
+  const sendQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  const enqueueChatSend = (chatKey: string, task: () => Promise<void>) => {
+    const prev = sendQueueRef.current.get(chatKey) || Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(task)
+      .finally(() => {
+        if (sendQueueRef.current.get(chatKey) === next) {
+          sendQueueRef.current.delete(chatKey);
+        }
+      });
+    sendQueueRef.current.set(chatKey, next);
+    return next;
+  };
 
   const handleToggleStatus = async () => {
     if (!selectedChat || !selectedPhoneNumberId) return;
@@ -134,104 +149,110 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     dispatch(openPreview({ images: allImages, index: index >= 0 ? index : 0 }));
   };
 
-  const handleSend = async () => {
-    if ((!messageText.trim() && selectedMedia.length === 0) || !selectedChat || !selectedPhoneNumberId) return;
+  const handleSend = () => {
+    if ((!messageText.trim() && selectedMedia.length === 0) || !selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
 
-    try {
-      // Check for local files
-      const localMedia = selectedMedia.filter((m: any) => m.localFile);
-      const remoteMedia = selectedMedia.filter((m: any) => !m.localFile);
+    const textToSend = messageText;
+    const mediaSnapshot = [...selectedMedia];
+    const replyMessageIdSnapshot = replyToMessage?.wa_message_id;
+    const targetPhoneNumberId = currentPhoneNumberId;
+    const targetContactId = currentContactId;
+    const chatQueueKey = `${targetPhoneNumberId}:${targetContactId}`;
 
-      if (localMedia.length > 0) {
-        // If there are multiple local files or a mix, upload local ones first to get URLs
-        // because the send API only handles one file_url upload at a time.
-        let finalMediaUrls = remoteMedia.map((m) => m.fileUrl);
+    // Clear composer immediately so rapid back-to-back messages never collide or get wiped
+    setMessageText("");
+    setSelectedMedia([]);
+    dispatch(clearReplyToMessage());
 
-        if (localMedia.length === 1 && remoteMedia.length === 0) {
-          // Optimization: If there's exactly one local file and no other media, use the send API's direct upload
-          const firstLocal = localMedia[0] as any;
-          const formData = new FormData();
-          formData.append("file_url", firstLocal.localFile);
-          formData.append("whatsapp_phone_number_id", currentPhoneNumberId!);
-          formData.append("contact_id", currentContactId!);
-          formData.append("message", messageText);
-          formData.append("provider", "business_api");
+    enqueueChatSend(chatQueueKey, async () => {
+      try {
+        const localMedia = mediaSnapshot.filter((m: any) => m.localFile);
+        const remoteMedia = mediaSnapshot.filter((m: any) => !m.localFile);
 
-          const msgType = firstLocal.mimeType.startsWith("image/") ? "image" : firstLocal.mimeType.startsWith("video/") ? "video" : "document";
-          formData.append("type", msgType);
-          formData.append("messageType", msgType);
+        if (localMedia.length > 0) {
+          let finalMediaUrls = remoteMedia.map((m) => m.fileUrl);
 
-          if (replyToMessage?.wa_message_id) {
-            formData.append("replyMessageId", replyToMessage.wa_message_id);
+          if (localMedia.length === 1 && remoteMedia.length === 0) {
+            const firstLocal = localMedia[0] as any;
+            const formData = new FormData();
+            formData.append("file_url", firstLocal.localFile);
+            formData.append("whatsapp_phone_number_id", targetPhoneNumberId);
+            formData.append("contact_id", targetContactId);
+            formData.append("message", textToSend);
+            formData.append("provider", "business_api");
+
+            const msgType = firstLocal.mimeType.startsWith("image/") ? "image" : firstLocal.mimeType.startsWith("video/") ? "video" : "document";
+            formData.append("type", msgType);
+            formData.append("messageType", msgType);
+
+            if (replyMessageIdSnapshot) {
+              formData.append("replyMessageId", replyMessageIdSnapshot);
+            }
+
+            await sendMessage(formData).unwrap();
+          } else {
+            toast.loading("Uploading local files...", { id: "upload-toast" });
+            const uploadedUrls = await Promise.all(
+              localMedia.map(async (m: any) => {
+                const formData = new FormData();
+                formData.append("file", m.localFile);
+                const response = await createAttachment(formData).unwrap();
+                return response.data.fileUrl || response.data.path;
+              })
+            );
+            toast.dismiss("upload-toast");
+
+            finalMediaUrls = [...finalMediaUrls, ...uploadedUrls];
+
+            const payload: SendMessagePayload = {
+              whatsapp_phone_number_id: targetPhoneNumberId,
+              contact_id: targetContactId,
+              message: textToSend,
+              type: "text",
+              messageType: "text",
+              mediaUrls: finalMediaUrls,
+              replyMessageId: replyMessageIdSnapshot,
+              provider: "business_api",
+            } as SendMessagePayload;
+
+            if (finalMediaUrls.length === 1) {
+              const firstMedia = mediaSnapshot[0];
+              payload.messageType = firstMedia.mimeType.startsWith("image/") ? "image" : firstMedia.mimeType.startsWith("video/") ? "video" : "document";
+              payload.type = payload.messageType;
+            }
+
+            await sendMessage(payload).unwrap();
           }
-
-          await sendMessage(formData).unwrap();
         } else {
-          toast.loading("Uploading local files...", { id: "upload-toast" });
-          const uploadedUrls = await Promise.all(
-            localMedia.map(async (m: any) => {
-              const formData = new FormData();
-              formData.append("file", m.localFile);
-              const response = await createAttachment(formData).unwrap();
-              return response.data.fileUrl || response.data.path;
-            })
-          );
-          toast.dismiss("upload-toast");
-
-          finalMediaUrls = [...finalMediaUrls, ...uploadedUrls];
-
           const payload: SendMessagePayload = {
-            whatsapp_phone_number_id: currentPhoneNumberId!,
-            contact_id: currentContactId!,
-            message: messageText,
+            whatsapp_phone_number_id: targetPhoneNumberId,
+            contact_id: targetContactId,
+            message: textToSend,
             type: "text",
             messageType: "text",
-            mediaUrls: finalMediaUrls,
-            replyMessageId: replyToMessage?.wa_message_id,
+            replyMessageId: replyMessageIdSnapshot,
             provider: "business_api",
           } as SendMessagePayload;
 
-          if (finalMediaUrls.length === 1) {
-            const firstMedia = selectedMedia[0];
+          if (mediaSnapshot.length > 0) {
+            payload.mediaUrls = mediaSnapshot
+              .filter((media: any) => !media.localFile)
+              .map((media) => media.fileUrl);
+          }
+
+          if (mediaSnapshot.length === 1) {
+            const firstMedia = mediaSnapshot[0];
             payload.messageType = firstMedia.mimeType.startsWith("image/") ? "image" : firstMedia.mimeType.startsWith("video/") ? "video" : "document";
             payload.type = payload.messageType;
           }
 
           await sendMessage(payload).unwrap();
         }
-      } else {
-        const payload: SendMessagePayload = {
-          whatsapp_phone_number_id: currentPhoneNumberId!,
-          contact_id: currentContactId!,
-          message: messageText,
-          type: "text",
-          messageType: "text",
-          replyMessageId: replyToMessage?.wa_message_id,
-          provider: "business_api",
-        } as SendMessagePayload;
-
-        if (selectedMedia.length > 0) {
-          payload.mediaUrls = selectedMedia
-            .filter((media: any) => !media.localFile)
-            .map((media) => media.fileUrl);
-        }
-
-        if (selectedMedia.length === 1) {
-          const firstMedia = selectedMedia[0];
-          payload.messageType = firstMedia.mimeType.startsWith("image/") ? "image" : firstMedia.mimeType.startsWith("video/") ? "video" : "document";
-          payload.type = payload.messageType;
-        }
-
-        await sendMessage(payload).unwrap();
+      } catch (error: any) {
+        toast.dismiss("upload-toast");
+        toast.error(error?.data?.error || error?.data?.message || error?.message || "Failed to send message");
       }
-
-      setMessageText("");
-      setSelectedMedia([]);
-      dispatch(clearReplyToMessage());
-    } catch (error: any) {
-      toast.dismiss("upload-toast");
-      toast.error(error?.data?.message || "Failed to send message");
-    }
+    });
   };
 
   const handleDirectSend = async (text: string) => {
@@ -672,8 +693,8 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
               </div>
 
               <div className="pr-1 [@media(max-width:535px)]:absolute [@media(max-width:535px)]:right-2.5 rtl:[@media(max-width:535px)]:left-2.5! rtl:[@media(max-width:535px)]:right-[unset]! [@media(max-width:535px)]:bottom-2">
-                <Button onClick={handleSend} disabled={(!messageText.trim() && selectedMedia.length === 0) || isSending || isLoading} className={cn("h-10 w-10 rounded-lg flex items-center justify-center transition-all duration-300", messageText.trim() || selectedMedia.length > 0 ? "text-white shadow-emerald-500/20" : "bg-slate-100 dark:bg-primary dark:text-gray-300 text-slate-400")} style={messageText.trim() || selectedMedia.length > 0 ? { backgroundColor: userSettingData?.theme_color == "null" ? "var(--primary)" : "var(--chat-theme-color)" } : {}}>
-                  {isSending || isLoading ? <Loader2 className="animate-spin" size={20} /> : <Send size={20} />}
+                <Button onClick={handleSend} disabled={(!messageText.trim() && selectedMedia.length === 0) || isLoading} className={cn("h-10 w-10 rounded-lg flex items-center justify-center transition-all duration-300", messageText.trim() || selectedMedia.length > 0 ? "text-white shadow-emerald-500/20" : "bg-slate-100 dark:bg-primary dark:text-gray-300 text-slate-400")} style={messageText.trim() || selectedMedia.length > 0 ? { backgroundColor: userSettingData?.theme_color == "null" ? "var(--primary)" : "var(--chat-theme-color)" } : {}}>
+                  {isLoading ? <Loader2 className="animate-spin" size={20} /> : <Send size={20} />}
                 </Button>
               </div>
             </div>

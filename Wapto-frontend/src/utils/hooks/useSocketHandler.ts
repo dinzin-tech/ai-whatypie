@@ -10,6 +10,7 @@ import { useAppDispatch, useAppSelector } from "@/src/redux/hooks";
 import { chatApi, useGetRecentChatsQuery } from "@/src/redux/api/chatApi";
 import { socket } from "@/src/services/socket-setup";
 import { ROUTES, SOCKET } from "@/src/constants";
+import { getNotificationToneUrl } from "@/src/constants/notifications";
 import { ChatMessage, DateGroupedMessages, MessageGroup } from "@/src/types/components/chat";
 import { useNotifications } from "./useNotifications";
 import { selectChat } from "@/src/redux/reducers/messenger/chatSlice";
@@ -353,23 +354,33 @@ export const useSocketHandler = () => {
         scheduleBotReplyFetch();
 
         const isChatPage = pathname === ROUTES.WAChat;
-        const isCurrentChat = selectedChat && (String(selectedChat.contact.id) === String(newMessage.sender.id) || String(selectedChat.contact.number) === String(newMessage.sender.id));
+        const activeContactId = selectedChat?.contact?.id ? String(selectedChat.contact.id) : null;
+        const activeContactPhoneNorm = normalizePhoneForComparison(selectedChat?.contact?.number);
+        const msgContactId = (newMessage as any).contact_id || (newMessage.sender as any)?.contact_id
+          ? String((newMessage as any).contact_id || (newMessage.sender as any)?.contact_id)
+          : null;
+        const msgSenderPhoneNorm = normalizePhoneForComparison(newMessage.sender.id);
+        const isCurrentChat = Boolean(
+          selectedChat &&
+            ((msgContactId && activeContactId && msgContactId === activeContactId) ||
+              String(selectedChat.contact.id) === String(newMessage.sender.id) ||
+              String(selectedChat.contact.number) === String(newMessage.sender.id) ||
+              (activeContactPhoneNorm && msgSenderPhoneNorm && activeContactPhoneNorm === msgSenderPhoneNorm))
+        );
+        const isBackgrounded = typeof document !== "undefined" && (document.hidden || !document.hasFocus());
         const notificationSettings = userSetting?.data;
         const notificationsEnabled = notificationSettings?.notifications_enabled ?? true;
         const selectedTone = notificationSettings?.notification_tone || "default";
 
-        if (notificationsEnabled && (!isChatPage || !isCurrentChat || !document.hasFocus())) {
-          const isCorrectUser = !newMessage.user_id || newMessage.user_id === expectedOwnerId || newMessage.user_id === user?.id;
-          if (!isCorrectUser) return;
-
+        if (notificationsEnabled && (!isChatPage || !isCurrentChat || isBackgrounded)) {
           unreadCountRef.current += 1;
           const countStr = unreadCountRef.current > 0 ? `(${unreadCountRef.current}) ` : "";
           const msgPreview = newMessage.content || `[${newMessage.messageType}]`;
 
           try {
-            const toneFile = selectedTone === "default" ? "/assets/sounds/default.mp3" : `/assets/sounds/${selectedTone}.mp3`;
+            const toneFile = getNotificationToneUrl(selectedTone);
             const audio = new Audio(toneFile);
-            audio.play().catch((e) => console.error("Error playing notification sound:", e));
+            audio.play().catch((e) => console.warn("Notification sound skipped by browser:", e?.message || e));
           } catch {}
 
           sendNotification(`New message from ${newMessage.sender.name}`, {
@@ -379,7 +390,13 @@ export const useSocketHandler = () => {
             onClick: () => {
               window.focus();
 
-              const cachedChat = recentChatsRef.current?.find((c: any) => String(c.contact.id) === String(newMessage.sender.id) || String(c.contact.number) === String(newMessage.sender.id));
+              const cachedChat = recentChatsRef.current?.find(
+                (c: any) =>
+                  (msgContactId && String(c.contact.id) === msgContactId) ||
+                  String(c.contact.id) === String(newMessage.sender.id) ||
+                  String(c.contact.number) === String(newMessage.sender.id) ||
+                  (msgSenderPhoneNorm && normalizePhoneForComparison(c.contact.number) === msgSenderPhoneNorm)
+              );
 
               router.push(ROUTES.WAChat);
 
@@ -389,7 +406,7 @@ export const useSocketHandler = () => {
                 dispatch(
                   selectChat({
                     contact: {
-                      id: newMessage.sender.id,
+                      id: msgContactId || newMessage.sender.id,
                       number: newMessage.sender.id,
                       name: newMessage.sender.name,
                       avatar: newMessage.sender.avatar,
@@ -423,8 +440,7 @@ export const useSocketHandler = () => {
         }
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [updateSidebar, updateChatArea, scheduleBotReplyFetch, pathname, selectedChat, sendNotification, startBlinking, dispatch, router, selectedPhoneNumberId, userSetting]
+    [updateSidebar, updateChatArea, scheduleBotReplyFetch, pathname, selectedChat, sendNotification, startBlinking, dispatch, router, selectedPhoneNumberId, userSetting, selectedWorkspace, user]
   );
 
   const handleConnectionUpdate = useCallback(

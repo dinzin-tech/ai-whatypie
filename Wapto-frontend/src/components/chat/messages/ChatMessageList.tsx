@@ -10,6 +10,7 @@ const ChatMessageList = forwardRef<{ scrollToTop: () => void; scrollToBottom: ()
   const listRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const shouldJumpOnLoadRef = useRef(true);
 
   const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
     if (!listRef.current) return;
@@ -25,9 +26,6 @@ const ChatMessageList = forwardRef<{ scrollToTop: () => void; scrollToBottom: ()
 
     requestAnimationFrame(() => {
       scroll();
-      if (behavior === "auto") {
-        setTimeout(scroll, 100);
-      }
     });
   };
 
@@ -41,11 +39,16 @@ const ChatMessageList = forwardRef<{ scrollToTop: () => void; scrollToBottom: ()
   }));
 
   useEffect(() => {
+    if (isLoading) {
+      shouldJumpOnLoadRef.current = true;
+    }
+  }, [isLoading]);
+
+  useEffect(() => {
     if (data?.messages) {
-      const timeout = setTimeout(() => {
-        scrollToBottom("smooth");
-      }, 100);
-      return () => clearTimeout(timeout);
+      const behavior: ScrollBehavior = shouldJumpOnLoadRef.current ? "auto" : "smooth";
+      shouldJumpOnLoadRef.current = false;
+      scrollToBottom(behavior);
     }
   }, [data]);
 
