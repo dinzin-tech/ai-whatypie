@@ -113,6 +113,12 @@ if [ -f "$APP_DIR/ops/nginx/render-config.py" ] && [ -d /etc/nginx/sites-availab
     FRONTEND_DOMAIN=$(grep -E '^\s*server_name\s+' "$TMP_CONF" | sed -n '2p' | awk '{print $2}' | tr -d ';')
     ADMIN_DOMAIN=$(grep -E '^\s*server_name\s+' "$TMP_CONF" | sed -n '3p' | awk '{print $2}' | tr -d ';')
 
+    if [ -n "$API_DOMAIN" ] && [ -n "$ADMIN_DOMAIN" ] && [ "$API_DOMAIN" = "$ADMIN_DOMAIN" ]; then
+        echo "ERROR: Nginx admin server_name ($ADMIN_DOMAIN) matches API domain."
+        echo "       Fix Wapto-admin/.env: set NEXTAUTH_URL=https://<your-admin-host> (not the API URL), then redeploy."
+        exit 1
+    fi
+
     $SUDO cp "$TMP_CONF" "$TARGET_CONF"
     if [ ! -f /etc/nginx/sites-enabled/whatypie.conf ]; then
         $SUDO ln -sf "$TARGET_CONF" /etc/nginx/sites-enabled/whatypie.conf
@@ -163,12 +169,18 @@ API_STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" http://127.0.0.1:5000/ ||
 echo "  - API Backend (:5000) Health: HTTP $API_STATUS"
 
 # Verify Tenant Frontend
-FE_STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/ || echo "000")
+FE_STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" http://127.0.0.1:3000/landing || echo "000")
 echo "  - Tenant Frontend (:3000) Health: HTTP $FE_STATUS"
 
 # Verify Super Admin
 ADMIN_STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" http://127.0.0.1:3001/ || echo "000")
 echo "  - Super Admin (:3001) Health: HTTP $ADMIN_STATUS"
+if [ -n "${ADMIN_DOMAIN:-}" ] && [ "$ADMIN_DOMAIN" != "admin.yourdomain.com" ]; then
+    ADMIN_VHOST_BODY=$(curl -s -H "Host: $ADMIN_DOMAIN" http://127.0.0.1/ | head -c 120)
+    if echo "$ADMIN_VHOST_BODY" | grep -q 'App is running successfully'; then
+        echo "  - WARNING: Host $ADMIN_DOMAIN is proxied to the API, not the admin app. Fix NEXTAUTH_URL in Wapto-admin/.env and re-run deploy."
+    fi
+fi
 
 # Diagnostic inspection if health check indicates failure
 if [ "$API_STATUS" = "000" ] || [ "$API_STATUS" = "failed" ]; then

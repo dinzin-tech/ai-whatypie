@@ -49,6 +49,10 @@ def get_domains_from_env(app_dir):
                     d = extract_domain(v)
                     if d and d not in ["localhost", "127.0.0.1"]:
                         domains["frontend"] = d
+                elif k in ["ADMIN_URL", "ADMIN_PANEL_URL", "WAPTO_ADMIN_URL"] and not domains["admin"]:
+                    d = extract_domain(v)
+                    if d and d not in ["localhost", "127.0.0.1"]:
+                        domains["admin"] = d
 
     # Check Wapto-frontend/.env
     fe_env = os.path.join(app_dir, "Wapto-frontend", ".env")
@@ -58,17 +62,50 @@ def get_domains_from_env(app_dir):
                 if "NEXT_PUBLIC_APP_URL=" in line or "NEXT_PUBLIC_FRONTEND_URL=" in line:
                     v = line.split("=", 1)[1]
                     domains["frontend"] = extract_domain(v)
+                if "NEXT_PUBLIC_WAPTO_ADMIN_URL=" in line and not domains["admin"]:
+                    v = line.split("=", 1)[1]
+                    domains["admin"] = extract_domain(v)
 
     # Check Wapto-admin/.env
     adm_env = os.path.join(app_dir, "Wapto-admin", ".env")
     if os.path.isfile(adm_env):
         with open(adm_env, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
-                if "NEXT_PUBLIC_ADMIN_URL=" in line or "NEXT_PUBLIC_APP_URL=" in line:
-                    v = line.split("=", 1)[1]
+                if line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.strip().split("=", 1)
+                k = k.strip()
+                if k == "NEXTAUTH_URL" and not domains["admin"]:
+                    domains["admin"] = extract_domain(v)
+                elif k == "NEXT_PUBLIC_ADMIN_URL":
+                    domains["admin"] = extract_domain(v)
+                elif k == "NEXT_PUBLIC_APP_URL" and not domains["admin"]:
                     domains["admin"] = extract_domain(v)
 
     return domains
+
+
+def ensure_unique_domains(api_domain, fe_domain, adm_domain):
+    """Prevent admin/frontend from sharing the API hostname (nginx would route to :5000)."""
+    if adm_domain and api_domain and adm_domain == api_domain:
+        print(
+            f"WARNING: Admin domain '{adm_domain}' matches API domain. "
+            "Set NEXTAUTH_URL or NEXT_PUBLIC_ADMIN_URL in Wapto-admin/.env to the real admin host "
+            "(e.g. https://admin.whatypie.in), or pass --admin-domain to render-config.py.",
+            file=sys.stderr,
+        )
+        adm_domain = None
+    if fe_domain and api_domain and fe_domain == api_domain:
+        print(
+            f"WARNING: Frontend domain '{fe_domain}' matches API domain.",
+            file=sys.stderr,
+        )
+    if adm_domain and fe_domain and adm_domain == fe_domain:
+        print(
+            f"WARNING: Admin domain '{adm_domain}' matches frontend domain.",
+            file=sys.stderr,
+        )
+    return api_domain, fe_domain, adm_domain
 
 def render_ssl_server_block(domain, webroot, proxy_pass, is_api=False):
     ssl_cert = f"/etc/letsencrypt/live/{domain}/fullchain.pem"
@@ -160,6 +197,11 @@ def main():
     api_domain = args.api_domain or env_domains["api"] or "api.yourdomain.com"
     fe_domain = args.frontend_domain or env_domains["frontend"] or "chat.yourdomain.com"
     adm_domain = args.admin_domain or env_domains["admin"] or "admin.yourdomain.com"
+    api_domain, fe_domain, adm_domain = ensure_unique_domains(api_domain, fe_domain, adm_domain)
+    if not adm_domain:
+        adm_domain = args.admin_domain or "admin.yourdomain.com"
+        if adm_domain == api_domain:
+            adm_domain = "admin.yourdomain.com"
 
     domain_map = [
         {"domain": api_domain, "proxy": "http://127.0.0.1:5000", "webroot": "/var/www/certbot", "is_api": True},
