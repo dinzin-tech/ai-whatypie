@@ -734,9 +734,12 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
             if (createErr?.code === 11000) {
               contactDoc = await Contact.findOne({
                 phone_number: { $in: contactPhoneVariants },
-                user_id: userId,
-                deleted_at: null
+                user_id: userId
               });
+              if (contactDoc && contactDoc.deleted_at) {
+                contactDoc.deleted_at = null;
+                await contactDoc.save();
+              }
             } else {
               console.error('[Webhook] Error creating contact for incoming message:', createErr);
               continue;
@@ -751,6 +754,11 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
 
         const safeMessageType = ALLOWED_MESSAGE_TYPES.has(message.type) ? message.type : 'unknown';
 
+        const parsedTimestamp = Number(message.timestamp);
+        const safeTimestamp = Number.isFinite(parsedTimestamp) && parsedTimestamp > 0
+          ? new Date(parsedTimestamp * 1000)
+          : new Date();
+
         // 4. Core Message Database Persistence
         const messageDoc = await Message.create({
           sender_number: senderPhone,
@@ -763,7 +771,7 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
           file_type: fileType,
           from_me: false,
           direction: "inbound",
-          wa_timestamp: new Date(Number(message.timestamp) * 1000),
+          wa_timestamp: safeTimestamp,
           metadata: message,
           user_id: whatsappPhoneNumber.user_id,
           contact_id: contactDoc._id,
@@ -771,6 +779,14 @@ export const handleIncomingMessage = async (req, res, io = null, changeContext =
           provider: 'business_api',
           reply_message_id: replyMessageId,
           reaction_message_id: reactionMessageId
+        });
+
+        console.log('[Webhook] Persisted inbound message', {
+          messageId: messageDoc._id.toString(),
+          waMessageId: message.id,
+          from: senderPhone,
+          to: whatsappPhoneNumber.display_phone_number,
+          type: safeMessageType
         });
 
         // 5. Immediate Socket Emission (with contact_id included)

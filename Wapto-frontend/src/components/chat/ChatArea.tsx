@@ -255,87 +255,110 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     });
   };
 
-  const handleDirectSend = async (text: string) => {
-    if (!text.trim() || !selectedChat || !selectedPhoneNumberId) return;
-    try {
-      const payload: SendMessagePayload = {
-        whatsapp_phone_number_id: currentPhoneNumberId!,
-        contact_id: currentContactId!,
-        message: text,
-        type: "text",
-        messageType: "text",
-        replyMessageId: replyToMessage?.wa_message_id,
-        provider: "business_api",
-      } as SendMessagePayload;
+  const handleDirectSend = (text: string) => {
+    if (!text.trim() || !selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+    const targetPhoneNumberId = currentPhoneNumberId;
+    const targetContactId = currentContactId;
+    const replySnapshot = replyToMessage?.wa_message_id;
+    dispatch(clearReplyToMessage());
 
-      await sendMessage(payload).unwrap();
-      toast.success("Message sent");
-      dispatch(clearReplyToMessage());
-    } catch (error: any) {
-      toast.error(error?.data?.message || "Failed to send message");
-    }
+    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+      try {
+        const payload: SendMessagePayload = {
+          whatsapp_phone_number_id: targetPhoneNumberId,
+          contact_id: targetContactId,
+          message: text,
+          type: "text",
+          messageType: "text",
+          replyMessageId: replySnapshot,
+          provider: "business_api",
+        } as SendMessagePayload;
+
+        await sendMessage(payload).unwrap();
+      } catch (error: any) {
+        toast.error(error?.data?.error || error?.data?.message || error?.message || "Failed to send message");
+      }
+    });
   };
 
   const handleAudioSend = async (blob: Blob) => {
-    if (!selectedChat || !selectedPhoneNumberId) return;
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
     if (!blob.size) {
       toast.error("Recording is empty. Please record again.");
       return;
     }
+    const targetPhoneNumberId = currentPhoneNumberId;
+    const targetContactId = currentContactId;
+    const replySnapshot = replyToMessage?.wa_message_id;
     const preparingToastId = toast.loading("Preparing voice message...");
     try {
       const normalizedBlob = await normalizeVoiceBlobForWhatsApp(blob);
       toast.dismiss(preparingToastId);
+      setIsAudioRecording(false);
+      dispatch(clearReplyToMessage());
+
       const formData = new FormData();
       formData.append("file_url", normalizedBlob, getVoiceUploadFilename(normalizedBlob));
-      formData.append("contact_id", currentContactId!);
-      formData.append("whatsapp_phone_number_id", currentPhoneNumberId!);
+      formData.append("contact_id", targetContactId);
+      formData.append("whatsapp_phone_number_id", targetPhoneNumberId);
       formData.append("type", "audio");
       formData.append("messageType", "audio");
       formData.append("message", "");
-      if (replyToMessage?.wa_message_id) {
-        formData.append("replyMessageId", replyToMessage.wa_message_id);
+      if (replySnapshot) {
+        formData.append("replyMessageId", replySnapshot);
       }
 
-      await sendMessage(formData).unwrap();
-      dispatch(clearReplyToMessage());
-      setIsAudioRecording(false);
-      toast.success("Audio message sent");
+      enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+        try {
+          await sendMessage(formData).unwrap();
+        } catch (error: any) {
+          toast.error(
+            error?.data?.error ||
+              error?.data?.message ||
+              error?.message ||
+              "Failed to send audio message"
+          );
+        }
+      });
     } catch (error: any) {
       toast.dismiss(preparingToastId);
       toast.error(
         error?.data?.error ||
           error?.data?.message ||
           error?.message ||
-          "Failed to send audio message"
+          "Failed to prepare audio message"
       );
     }
   };
 
-  const handleLocationSend = async (location: { latitude: number; longitude: number; address?: string }) => {
-    if (!selectedChat || !selectedPhoneNumberId) return;
+  const handleLocationSend = (location: { latitude: number; longitude: number; address?: string }) => {
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+    const targetPhoneNumberId = currentPhoneNumberId;
+    const targetContactId = currentContactId;
+    const replySnapshot = replyToMessage?.wa_message_id;
+    dispatch(clearReplyToMessage());
 
-    try {
-      const payload: SendMessagePayload = {
-        whatsapp_phone_number_id: currentPhoneNumberId!,
-        contact_id: currentContactId!,
-        type: "location",
-        messageType: "location",
-        location: {
-          latitude: location.latitude,
-          longitude: location.longitude,
-          address: location.address || "Location",
-          name: location.address || "Location",
-        },
-        replyMessageId: replyToMessage?.wa_message_id,
-      };
+    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+      try {
+        const payload: SendMessagePayload = {
+          whatsapp_phone_number_id: targetPhoneNumberId,
+          contact_id: targetContactId,
+          type: "location",
+          messageType: "location",
+          location: {
+            latitude: location.latitude,
+            longitude: location.longitude,
+            address: location.address || "Location",
+            name: location.address || "Location",
+          },
+          replyMessageId: replySnapshot,
+        };
 
-      await sendMessage(payload).unwrap();
-      dispatch(clearReplyToMessage());
-      toast.success("Location shared successfully");
-    } catch (error: any) {
-      toast.error(error?.message || "Failed to share location");
-    }
+        await sendMessage(payload).unwrap();
+      } catch (error: any) {
+        toast.error(error?.data?.error || error?.data?.message || error?.message || "Failed to share location");
+      }
+    });
   };
 
   const handleInteractiveClick = (type: "button" | "list") => {
@@ -343,43 +366,52 @@ const ChatArea: React.FC<ChatAreaProps> = ({ contactId, phoneNumberId, contactNa
     setIsInteractiveModalOpen(true);
   };
 
-  const handleInteractiveSend = async (interactivePayload: Partial<SendMessagePayload>) => {
-    if (!selectedChat || !selectedPhoneNumberId) return;
+  const handleInteractiveSend = (interactivePayload: Partial<SendMessagePayload>) => {
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+    const targetPhoneNumberId = currentPhoneNumberId;
+    const targetContactId = currentContactId;
+    const replySnapshot = replyToMessage?.wa_message_id;
+    dispatch(clearReplyToMessage());
 
-    try {
-      const payload: SendMessagePayload = {
-        whatsapp_phone_number_id: currentPhoneNumberId!,
-        contact_id: currentContactId!,
-        type: "interactive",
-        messageType: "interactive",
-        replyMessageId: replyToMessage?.wa_message_id,
-        ...interactivePayload,
-      } as SendMessagePayload;
+    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+      try {
+        const payload: SendMessagePayload = {
+          whatsapp_phone_number_id: targetPhoneNumberId,
+          contact_id: targetContactId,
+          type: "interactive",
+          messageType: "interactive",
+          replyMessageId: replySnapshot,
+          ...interactivePayload,
+        } as SendMessagePayload;
 
-      await sendMessage(payload).unwrap();
-      dispatch(clearReplyToMessage());
-    } catch (error: any) {
-      toast.error(error?.message || "Failed to send interactive message");
-    }
+        await sendMessage(payload).unwrap();
+      } catch (error: any) {
+        toast.error(error?.data?.error || error?.data?.message || error?.message || "Failed to send interactive message");
+      }
+    });
   };
 
-  const handlePaymentLinkSend = async (paymentPayload: Partial<SendMessagePayload>) => {
-    if (!selectedChat || !selectedPhoneNumberId) return;
+  const handlePaymentLinkSend = (paymentPayload: Partial<SendMessagePayload>) => {
+    if (!selectedChat || !selectedPhoneNumberId || !currentContactId || !currentPhoneNumberId) return;
+    const targetPhoneNumberId = currentPhoneNumberId;
+    const targetContactId = currentContactId;
+    dispatch(clearReplyToMessage());
 
-    try {
-      const payload: SendMessagePayload = {
-        whatsapp_phone_number_id: currentPhoneNumberId!,
-        contact_id: currentContactId!,
-        messageType: "payment_link",
-        ...paymentPayload,
-      } as SendMessagePayload;
+    enqueueChatSend(`${targetPhoneNumberId}:${targetContactId}`, async () => {
+      try {
+        const payload: SendMessagePayload = {
+          whatsapp_phone_number_id: targetPhoneNumberId,
+          contact_id: targetContactId,
+          messageType: "payment_link",
+          ...paymentPayload,
+        } as SendMessagePayload;
 
-      const response: any = await sendMessage(payload).unwrap();
-      toast.success(response?.message || "Payment link sent successfully");
-      dispatch(clearReplyToMessage());
-    } catch (error: any) {
-      toast.error(error?.data?.message || error?.message || "Failed to send payment link");
-    }
+        const response: any = await sendMessage(payload).unwrap();
+        toast.success(response?.message || "Payment link sent successfully");
+      } catch (error: any) {
+        toast.error(error?.data?.error || error?.data?.message || error?.message || "Failed to send payment link");
+      }
+    });
   };
 
   const handleFileSelect = (file: File) => {

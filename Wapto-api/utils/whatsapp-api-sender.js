@@ -1,9 +1,11 @@
 import { normalizeStoredPhone } from './phone-normalization.js';
 import { formatWhatsAppGraphError, logWhatsAppGraphError } from './whatsapp-graph-error.js';
 
-export const DEFAULT_MIN_PAIR_INTERVAL_MS = 250;
-export const DEFAULT_PAIR_RETRY_DELAYS_MS = [1500, 3000, 6000];
-export const DEFAULT_RETRY_DELAYS_MS = [800, 1600, 3200];
+export const DEFAULT_MIN_PAIR_INTERVAL_MS = 350;
+export const DEFAULT_PAIR_COOLDOWN_MS = 6500;
+export const DEFAULT_PAIR_RETRY_DELAYS_MS = [6500, 7000, 8500];
+export const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 4000];
+export const DEFAULT_MAX_INLINE_WAIT_MS = 12000;
 
 // Meta WhatsApp Cloud API transient / rate-limit error codes that warrant retry
 export const RETRYABLE_GRAPH_ERROR_CODES = new Set([
@@ -19,12 +21,29 @@ export const RETRYABLE_GRAPH_ERROR_CODES = new Set([
 
 const pairSendQueues = new Map();
 const lastPairSentAt = new Map();
+const pairNextAllowedAt = new Map();
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export class RetryableWhatsAppDeliveryError extends Error {
+  constructor(message, { retryAfterMs = DEFAULT_PAIR_COOLDOWN_MS, isPairLimit = false, code = null, httpStatus = null } = {}) {
+    super(message);
+    this.name = 'RetryableWhatsAppDeliveryError';
+    this.isRetryable = true;
+    this.retryAfterMs = retryAfterMs;
+    this.isPairLimit = isPairLimit;
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
+}
 
 export function getPairQueueKey(phoneNumberId, recipient) {
   const normalized = normalizeStoredPhone(recipient) || String(recipient || 'default').trim();
   return `${String(phoneNumberId || 'default')}:${normalized || 'default'}`;
+}
+
+export function getPairNextAllowedAt(pairKey) {
+  return pairNextAllowedAt.get(String(pairKey || 'default')) || 0;
 }
 
 /**
@@ -67,7 +86,7 @@ export function isRetryableNetworkError(err) {
   return msg.includes('fetch failed') || msg.includes('network') || msg.includes('timeout') || msg.includes('socket');
 }
 
-function parseRetryAfterMs(headers, maxMs = 15000) {
+function parseRetryAfterMs(headers, maxMs = 30000) {
   const raw = headers?.get?.('retry-after');
   if (!raw) return null;
   const seconds = Number(raw);
@@ -79,8 +98,11 @@ function parseRetryAfterMs(headers, maxMs = 15000) {
 
 /**
  * Send a WhatsApp Graph API message serialized per (phoneNumberId, to) with gentle
- * inter-message pacing and automatic retry/backoff on Meta Pair Rate Limit (#131056),
- * HTTP 429, 5xx, and transient network errors.
+ * inter-message pacing, adaptive #131056 cooldown tracking, and automatic retry/backoff.
+ *
+ * When `allowQueueFallback` is true and waiting for a Meta cooldown or exhausting inline
+ * retries would stall the HTTP request, throws `RetryableWhatsAppDeliveryError` so callers
+ * can persist the message as `pending` and hand off delivery to the persistent background queue.
  */
 export async function sendWhatsAppGraphMessage({
   phoneNumberId,
@@ -92,15 +114,43 @@ export async function sendWhatsAppGraphMessage({
 }) {
   const {
     minIntervalMs = DEFAULT_MIN_PAIR_INTERVAL_MS,
+    pairCooldownMs = DEFAULT_PAIR_COOLDOWN_MS,
     pairRetryDelaysMs = DEFAULT_PAIR_RETRY_DELAYS_MS,
     retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
+    maxInlineWaitMs = DEFAULT_MAX_INLINE_WAIT_MS,
+    allowQueueFallback = false,
     fetchImpl = fetch,
     logger = console
   } = options;
 
   const pairKey = getPairQueueKey(phoneNumberId, payload?.to);
 
+  // If this pair already has a long cooldown (e.g. from an earlier #131056 burst), hand off
+  // to the durable background queue immediately instead of stalling the HTTP caller.
+  if (allowQueueFallback) {
+    const cooldownRemainingMs = getPairNextAllowedAt(pairKey) - Date.now();
+    if (cooldownRemainingMs > 2000) {
+      throw new RetryableWhatsAppDeliveryError(
+        `Pair rate-limit cooldown active for ${pairKey}; deferred to background delivery queue`,
+        { retryAfterMs: cooldownRemainingMs, isPairLimit: true, code: 131056 }
+      );
+    }
+  }
+
+  const startedAt = Date.now();
+
   return enqueuePairSend(pairKey, async () => {
+    const cooldownWait = getPairNextAllowedAt(pairKey) - Date.now();
+    if (cooldownWait > 0) {
+      if (allowQueueFallback && (Date.now() - startedAt + cooldownWait) > maxInlineWaitMs) {
+        throw new RetryableWhatsAppDeliveryError(
+          `Pair cooldown wait (${cooldownWait}ms) exceeded inline budget; deferred to queue`,
+          { retryAfterMs: cooldownWait, isPairLimit: true, code: 131056 }
+        );
+      }
+      await sleep(cooldownWait);
+    }
+
     if (minIntervalMs > 0) {
       const lastSent = lastPairSentAt.get(pairKey) || 0;
       const elapsed = Date.now() - lastSent;
@@ -134,14 +184,15 @@ export async function sendWhatsAppGraphMessage({
 
         if (response.ok) {
           lastPairSentAt.set(pairKey, Date.now());
+          pairNextAllowedAt.delete(pairKey);
           return responseData;
         }
 
         const classification = isRetryableGraphError(response.status, responseData);
         const schedule = classification.isPairLimit ? pairRetryDelaysMs : retryDelaysMs;
-        const hasRetryLeft = classification.retryable && attempt <= schedule.length;
+        const formattedErr = `WhatsApp API error: ${formatWhatsAppGraphError(responseData, response.status)}`;
 
-        if (!hasRetryLeft) {
+        if (!classification.retryable) {
           logWhatsAppGraphError(context, responseData, response.status, {
             phone_number_id: phoneNumberId,
             to: payload?.to,
@@ -149,28 +200,71 @@ export async function sendWhatsAppGraphMessage({
             hasAccessToken: Boolean(accessToken),
             attempt
           });
-          throw new Error(`WhatsApp API error: ${formatWhatsAppGraphError(responseData, response.status)}`);
+          throw new Error(formattedErr);
         }
 
         const retryAfterMs = parseRetryAfterMs(response.headers);
-        const delayMs = retryAfterMs ?? schedule[attempt - 1];
+        const baseDelay = retryAfterMs ?? schedule[attempt - 1] ?? pairCooldownMs;
+
+        if (classification.isPairLimit) {
+          const nextSafeTime = Date.now() + Math.max(baseDelay, pairCooldownMs);
+          pairNextAllowedAt.set(pairKey, nextSafeTime);
+        }
+
+        if (allowQueueFallback) {
+          const elapsedTotal = Date.now() - startedAt;
+          if (attempt > schedule.length || elapsedTotal + baseDelay > maxInlineWaitMs) {
+            throw new RetryableWhatsAppDeliveryError(formattedErr, {
+              retryAfterMs: Math.max(baseDelay, classification.isPairLimit ? pairCooldownMs : baseDelay),
+              isPairLimit: classification.isPairLimit,
+              code: classification.code,
+              httpStatus: response.status
+            });
+          }
+        }
+
+        if (attempt > schedule.length) {
+          logWhatsAppGraphError(context, responseData, response.status, {
+            phone_number_id: phoneNumberId,
+            to: payload?.to,
+            templateName: payload?.template?.name,
+            hasAccessToken: Boolean(accessToken),
+            attempt
+          });
+          throw new Error(formattedErr);
+        }
+
         logger.warn?.(
-          `[WhatsAppAPI] Retryable Graph error (${classification.code || response.status}) for ${pairKey} on attempt ${attempt}/${schedule.length + 1}. Retrying in ${delayMs}ms...`
+          `[WhatsAppAPI] Retryable Graph error (${classification.code || response.status}) for ${pairKey} on attempt ${attempt}/${schedule.length + 1}. Retrying in ${baseDelay}ms...`
         );
-        await sleep(delayMs);
+        await sleep(baseDelay);
       } catch (err) {
-        // Non-retryable Graph API errors thrown above propagate directly
+        if (err instanceof RetryableWhatsAppDeliveryError) {
+          throw err;
+        }
         if (String(err?.message || '').startsWith('WhatsApp API error:')) {
           throw err;
         }
 
         lastError = err;
-        const hasNetworkRetry = isRetryableNetworkError(err) && attempt <= retryDelaysMs.length;
-        if (!hasNetworkRetry) {
+        const retryableNet = isRetryableNetworkError(err);
+        if (!retryableNet) {
           throw err;
         }
 
-        const delayMs = retryDelaysMs[attempt - 1];
+        const delayMs = retryDelaysMs[attempt - 1] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 2000;
+        if (allowQueueFallback && (attempt > retryDelaysMs.length || (Date.now() - startedAt + delayMs) > maxInlineWaitMs)) {
+          throw new RetryableWhatsAppDeliveryError(err.message || 'Transient WhatsApp network error', {
+            retryAfterMs: delayMs,
+            isPairLimit: false,
+            code: err.code || null
+          });
+        }
+
+        if (attempt > retryDelaysMs.length) {
+          throw err;
+        }
+
         logger.warn?.(
           `[WhatsAppAPI] Transient network error (${err.code || err.message}) for ${pairKey} on attempt ${attempt}/${retryDelaysMs.length + 1}. Retrying in ${delayMs}ms...`
         );
@@ -185,4 +279,5 @@ export async function sendWhatsAppGraphMessage({
 export function __resetPairSendStateForTests() {
   pairSendQueues.clear();
   lastPairSentAt.clear();
+  pairNextAllowedAt.clear();
 }

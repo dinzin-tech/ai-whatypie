@@ -241,8 +241,9 @@ export const chatApi = baseApi.injectEndpoints({
                           (msg as any).wa_message_id = serverMsg.wa_message_id;
                         }
                         if (serverMsg) {
-                          msg.wa_status = serverMsg.wa_status || "sent";
-                          msg.delivery_status = serverMsg.delivery_status || "sent";
+                          const isQueuedPending = Boolean(serverMsg.queued || (serverMsg.delivery_status === "pending" && !serverMsg.wa_status));
+                          msg.wa_status = isQueuedPending ? "pending" : (serverMsg.wa_status || "sent");
+                          msg.delivery_status = serverMsg.delivery_status || (isQueuedPending ? "pending" : "sent");
                           if (serverMsg.wa_timestamp || serverMsg.created_at) {
                             msg.createdAt = serverMsg.wa_timestamp || serverMsg.created_at;
                           }

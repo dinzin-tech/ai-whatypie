@@ -290,12 +290,20 @@ export const useSocketHandler = () => {
 
       if (!selectedChat || !selectedPhoneNumberId) return;
 
-      const activeContactId = String(selectedChat.contact.id);
-      const activeContactNumber = String(selectedChat.contact.number);
+      const activeContactId = selectedChat.contact?.id ? String(selectedChat.contact.id) : null;
+      const activeContactNumberNorm = normalizePhoneForComparison(selectedChat.contact?.number);
+      const msgContactId = (updatedMessage as any).contact_id || (updatedMessage.sender as any)?.contact_id
+        ? String((updatedMessage as any).contact_id || (updatedMessage.sender as any)?.contact_id)
+        : null;
       const msgSenderId = String(updatedMessage.sender.id);
       const msgRecipientId = String(updatedMessage.recipient.id);
+      const msgSenderNorm = normalizePhoneForComparison(updatedMessage.sender.id);
+      const msgRecipientNorm = normalizePhoneForComparison(updatedMessage.recipient.id);
 
-      const isRelevant = msgSenderId === activeContactId || msgRecipientId === activeContactId || msgSenderId === activeContactNumber || msgRecipientId === activeContactNumber;
+      const isRelevant =
+        (msgContactId && activeContactId && msgContactId === activeContactId) ||
+        (activeContactId && (msgSenderId === activeContactId || msgRecipientId === activeContactId)) ||
+        (activeContactNumberNorm && (msgSenderNorm === activeContactNumberNorm || msgRecipientNorm === activeContactNumberNorm));
 
       if (!isRelevant) return;
 
@@ -311,7 +319,13 @@ export const useSocketHandler = () => {
 
             for (const dateGroup of draft.messages) {
               for (const group of dateGroup.messageGroups) {
-                const msg = group.messages.find((m) => m.id === updatedMessage.id);
+                const msg = group.messages.find(
+                  (m) =>
+                    m.id === updatedMessage.id ||
+                    (Boolean((m as any).wa_message_id) &&
+                      Boolean((updatedMessage as any).wa_message_id) &&
+                      (m as any).wa_message_id === (updatedMessage as any).wa_message_id)
+                );
                 if (msg) {
                   msg.is_delivered = updatedMessage.is_delivered;
                   msg.delivered_at = updatedMessage.delivered_at;
@@ -319,6 +333,9 @@ export const useSocketHandler = () => {
                   msg.seen_at = updatedMessage.seen_at;
                   msg.wa_status = updatedMessage.wa_status;
                   msg.delivery_status = updatedMessage.delivery_status;
+                  if ((updatedMessage as any).wa_message_id) {
+                    (msg as any).wa_message_id = (updatedMessage as any).wa_message_id;
+                  }
                   return;
                 }
               }
@@ -327,7 +344,7 @@ export const useSocketHandler = () => {
         );
       });
     },
-    [dispatch, selectedChat, selectedPhoneNumberId]
+    [dispatch, selectedChat, selectedPhoneNumberId, selectedWorkspace, user]
   );
 
   const handleMessage = useCallback(
@@ -485,17 +502,28 @@ export const useSocketHandler = () => {
     [dispatch, refetchWorkspaces, selectedWorkspace]
   );
 
+  const hasConnectedOnceRef = useRef(socket.connected);
+
   useEffect(() => {
+    const handleReconnectSync = () => {
+      if (hasConnectedOnceRef.current) {
+        dispatch(chatApi.util.invalidateTags(["Chats", "Messages"]));
+      }
+      hasConnectedOnceRef.current = true;
+    };
+
+    socket.on("connect", handleReconnectSync);
     socket.on(SOCKET.Listeners.Whatsapp_Message, handleMessage);
     socket.on(SOCKET.Listeners.Whatsapp_Status, handleStatusUpdate);
     socket.on(SOCKET.Listeners.Whatsapp_Connection_Update, handleConnectionUpdate);
 
     return () => {
+      socket.off("connect", handleReconnectSync);
       socket.off(SOCKET.Listeners.Whatsapp_Message, handleMessage);
       socket.off(SOCKET.Listeners.Whatsapp_Status, handleStatusUpdate);
       socket.off(SOCKET.Listeners.Whatsapp_Connection_Update, handleConnectionUpdate);
     };
-  }, [handleMessage, handleStatusUpdate, handleConnectionUpdate]);
+  }, [dispatch, handleMessage, handleStatusUpdate, handleConnectionUpdate]);
 
   useEffect(() => {
     return () => {

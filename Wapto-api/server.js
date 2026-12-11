@@ -10,6 +10,11 @@ import { fixSettingsData } from './utils/fix-settings-data.js';
 import seedBrandingAssets from './seeder/seedBrandingAssets.js';
 import seedRebrandLandingPage from './seeder/seedRebrandLandingPage.js';
 import { setContactImportSocketIo } from './queues/contact-import-queue.js';
+import {
+  setWhatsappOutboundSocketIo,
+  getWhatsappOutboundQueue,
+  recoverPendingOutboundMessages
+} from './queues/whatsapp-outbound-queue.js';
 import './utils/system-settings.js';
 import { getSequenceQueue } from './queues/sequence-queue.js';
 import statusCronService from './cronjob/status.cronService.js';
@@ -71,6 +76,7 @@ const io = new Server(httpServer, {
 
 app.set('io', io);
 setContactImportSocketIo(io);
+setWhatsappOutboundSocketIo(io);
 
 import('./services/whatsapp/unified-whatsapp.service.js').then(module => {
   module.default.setIO(io);
@@ -132,6 +138,14 @@ io.on('connection', (socket) => {
         getDripCampaignWorker();
         console.log('Drip campaign queue worker initialized');
       }).catch(err => console.error('Error starting drip campaign queue worker', err));
+
+      try {
+        getWhatsappOutboundQueue();
+        recoverPendingOutboundMessages().catch(() => {});
+        console.log('WhatsApp outbound delivery queue initialized');
+      } catch (err) {
+        console.error('Error starting WhatsApp outbound queue', err);
+      }
     });
   } catch (err) {
     console.error('Error starting server:', err);

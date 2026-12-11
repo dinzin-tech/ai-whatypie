@@ -452,6 +452,10 @@ export const sendMessage = async (req, res) => {
       });
     }
 
+    const isQueued = Boolean(result?.queued || (savedMessage.delivery_status === 'pending' && !savedMessage.wa_message_id));
+    const resolvedWaStatus = savedMessage.wa_status ?? (isQueued ? null : 'sent');
+    const resolvedDeliveryStatus = savedMessage.delivery_status || (isQueued ? 'pending' : 'sent');
+
     const formattedResponse = {
       id: savedMessage._id.toString(),
       sender_number: savedMessage.sender_number,
@@ -467,8 +471,9 @@ export const sendMessage = async (req, res) => {
       wa_timestamp: savedMessage.wa_timestamp,
       is_delivered: savedMessage.is_delivered,
       is_seen: savedMessage.is_seen,
-      wa_status: savedMessage.wa_status || 'sent',
-      delivery_status: savedMessage.delivery_status || 'sent',
+      wa_status: resolvedWaStatus,
+      delivery_status: resolvedDeliveryStatus,
+      queued: isQueued,
       provider: savedMessage.provider,
       reply_message_id: savedMessage.reply_message_id,
       reaction_message_id: savedMessage.reaction_message_id,
@@ -489,11 +494,11 @@ export const sendMessage = async (req, res) => {
           createdAt: savedMessage.wa_timestamp || savedMessage.created_at,
           can_chat: true,
           delivered_at: savedMessage.delivered_at || null,
-          delivery_status: savedMessage.delivery_status || 'sent',
+          delivery_status: resolvedDeliveryStatus,
           is_delivered: savedMessage.is_delivered || false,
           is_seen: savedMessage.is_seen || false,
           seen_at: savedMessage.seen_at || null,
-          wa_status: savedMessage.wa_status || 'sent',
+          wa_status: resolvedWaStatus,
           wa_message_id: savedMessage.wa_message_id || null,
           direction: savedMessage.direction || 'outbound',
           reply_message_id: savedMessage.reply_message_id || null,

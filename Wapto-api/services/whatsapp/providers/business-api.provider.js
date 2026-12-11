@@ -18,7 +18,8 @@ import {
   isLikelyChatVoiceNote
 } from '../../../utils/whatsapp-voice-mime.js';
 import { normalizeStoredPhone } from '../../../utils/phone-normalization.js';
-import { sendWhatsAppGraphMessage } from '../../../utils/whatsapp-api-sender.js';
+import { sendWhatsAppGraphMessage, RetryableWhatsAppDeliveryError } from '../../../utils/whatsapp-api-sender.js';
+import { enqueueOutboundRetry } from '../../../queues/whatsapp-outbound-queue.js';
 
 
 const WHATSAPP_API_VERSION = 'v22.0';
@@ -764,15 +765,24 @@ export default class BusinessAPIProvider extends BaseProvider {
       };
     }
 
-    let apiResponse;
+    const allowQueueFallback = !params.fromCampaignSystem && !params._fromOutboundQueue;
+    let apiResponse = null;
+    let queuedRetryError = null;
     try {
       apiResponse = await this.sendWhatsAppAPIMessage({
         phone_number_id,
         access_token,
-        payload: whatsappPayload
+        payload: whatsappPayload,
+        options: {
+          allowQueueFallback,
+          ...(params.senderOptions || {})
+        }
       });
     } catch (sendErr) {
-      if (params._cachedMediaKey && params._cachedMediaPath && fs.existsSync(params._cachedMediaPath)) {
+      const isRetryable = sendErr instanceof RetryableWhatsAppDeliveryError || Boolean(sendErr?.isRetryable);
+      if (isRetryable && allowQueueFallback) {
+        queuedRetryError = sendErr;
+      } else if (!isRetryable && params._cachedMediaKey && params._cachedMediaPath && fs.existsSync(params._cachedMediaPath)) {
         LOCAL_MEDIA_ID_CACHE.delete(params._cachedMediaKey);
         const freshStat = fs.statSync(params._cachedMediaPath);
         const freshBuffer = fs.readFileSync(params._cachedMediaPath);
@@ -794,11 +804,24 @@ export default class BusinessAPIProvider extends BaseProvider {
         if (whatsappPayload.interactive?.header?.image?.id) {
           whatsappPayload.interactive.header.image.id = freshMediaId;
         }
-        apiResponse = await this.sendWhatsAppAPIMessage({
-          phone_number_id,
-          access_token,
-          payload: whatsappPayload
-        });
+        try {
+          apiResponse = await this.sendWhatsAppAPIMessage({
+            phone_number_id,
+            access_token,
+            payload: whatsappPayload,
+            options: {
+              allowQueueFallback,
+              ...(params.senderOptions || {})
+            }
+          });
+        } catch (retryMediaErr) {
+          const mediaRetryable = retryMediaErr instanceof RetryableWhatsAppDeliveryError || Boolean(retryMediaErr?.isRetryable);
+          if (mediaRetryable && allowQueueFallback) {
+            queuedRetryError = retryMediaErr;
+          } else {
+            throw retryMediaErr;
+          }
+        }
       } else {
         throw sendErr;
       }
@@ -834,6 +857,7 @@ export default class BusinessAPIProvider extends BaseProvider {
         contentToStore = reactionEmoji;
       }
 
+      const isQueued = Boolean(queuedRetryError);
       savedMessage = await Message.create({
         sender_number: myPhoneNumber,
         user_id: userId,
@@ -845,20 +869,42 @@ export default class BusinessAPIProvider extends BaseProvider {
         file_type: file?.mimetype || null,
         from_me: true,
         direction: 'outbound',
-        wa_message_id: apiResponse.messages?.[0]?.id || null,
+        wa_message_id: isQueued ? null : (apiResponse?.messages?.[0]?.id || null),
+        delivery_status: isQueued ? 'pending' : 'sent',
+        wa_status: isQueued ? null : 'sent',
         wa_timestamp: new Date(),
-        metadata: apiResponse,
+        metadata: isQueued
+          ? {
+              queued: true,
+              phone_number_id,
+              whatsappPhoneNumberId: params.whatsappPhoneNumberId ? String(params.whatsappPhoneNumberId) : null,
+              whatsappPayload,
+              retryReason: queuedRetryError.message
+            }
+          : apiResponse,
         interactive_data: messageMeta,
         provider: 'business_api',
         reply_message_id: params.replyMessageId || null,
         reaction_message_id: params.reactionMessageId || null,
         template_id: templateId || null
       });
+
+      if (isQueued && savedMessage) {
+        await enqueueOutboundRetry({
+          messageId: savedMessage._id.toString(),
+          phoneNumberId: phone_number_id,
+          payload: whatsappPayload,
+          whatsappPhoneNumberId: params.whatsappPhoneNumberId || null,
+          delayMs: queuedRetryError.retryAfterMs
+        });
+      }
     }
 
     return {
-      messageId: savedMessage ? savedMessage._id.toString() : apiResponse.messages?.[0]?.id || null,
-      waMessageId: savedMessage ? savedMessage.wa_message_id : apiResponse.messages?.[0]?.id || null,
+      messageId: savedMessage ? savedMessage._id.toString() : apiResponse?.messages?.[0]?.id || null,
+      waMessageId: savedMessage ? savedMessage.wa_message_id : apiResponse?.messages?.[0]?.id || null,
+      queued: Boolean(queuedRetryError),
+      delivery_status: queuedRetryError ? 'pending' : 'sent',
       recipientNumber,
       messageType: effectiveMessageType,
       timestamp: new Date(),

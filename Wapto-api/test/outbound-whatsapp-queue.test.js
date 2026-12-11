@@ -4,8 +4,12 @@ import {
   sendWhatsAppGraphMessage,
   isRetryableGraphError,
   getPairQueueKey,
+  getPairNextAllowedAt,
+  RetryableWhatsAppDeliveryError,
   __resetPairSendStateForTests
 } from '../utils/whatsapp-api-sender.js';
+import { processOutboundRetryJob } from '../queues/whatsapp-outbound-queue.js';
+import { Message } from '../models/index.js';
 
 const silentLogger = { warn() {}, error() {} };
 
@@ -303,4 +307,102 @@ test('different recipients execute concurrently without blocking each other', as
   ]);
 
   assert.equal(maxConcurrent, 2);
+});
+
+test('allowQueueFallback sets adaptive #131056 cooldown and throws RetryableWhatsAppDeliveryError instead of timing out HTTP', async () => {
+  const mockFetch = async () => ({
+    ok: false,
+    status: 400,
+    headers: new Map(),
+    async json() {
+      return {
+        error: {
+          code: 131056,
+          message: 'Pair rate limit hit',
+          fbtrace_id: 'trace-pair-cooldown'
+        }
+      };
+    }
+  });
+
+  await assert.rejects(
+    () =>
+      sendWhatsAppGraphMessage({
+        phoneNumberId: '1415694178296038',
+        accessToken: 'tok',
+        apiUrl: 'https://graph.facebook.com/v22.0/1415694178296038/messages',
+        payload: { messaging_product: 'whatsapp', to: '919353333945', type: 'text', text: { body: 'burst-5' } },
+        options: {
+          minIntervalMs: 0,
+          pairCooldownMs: 6500,
+          pairRetryDelaysMs: [6500, 7000],
+          maxInlineWaitMs: 3000,
+          allowQueueFallback: true,
+          fetchImpl: mockFetch,
+          logger: silentLogger
+        }
+      }),
+    (err) => err instanceof RetryableWhatsAppDeliveryError && err.isRetryable === true && err.isPairLimit === true && err.retryAfterMs >= 6500
+  );
+
+  const pairKey = getPairQueueKey('1415694178296038', '919353333945');
+  assert.ok(getPairNextAllowedAt(pairKey) > Date.now() + 3000);
+});
+
+test('processOutboundRetryJob delivers queued pending message, updates DB to sent, and emits socket updates', async (t) => {
+  const origFindByIdAndUpdate = Message.findByIdAndUpdate;
+  t.after(() => {
+    Message.findByIdAndUpdate = origFindByIdAndUpdate;
+  });
+
+  let updatedPayload = null;
+  Message.findByIdAndUpdate = (_id, update) => {
+    updatedPayload = update.$set;
+    return {
+      lean: async () => ({
+        _id: 'msg_queued_1',
+        sender_number: '+91 98864 26278',
+        recipient_number: '919353333945',
+        contact_id: 'contact_1',
+        content: 'Queued message 5',
+        message_type: 'text',
+        direction: 'outbound',
+        user_id: 'user_1',
+        ...updatedPayload
+      })
+    };
+  };
+
+  const emitted = [];
+  const mockIo = {
+    emit(event, data) {
+      emitted.push({ event, data });
+    }
+  };
+
+  const mockFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Map(),
+    async json() {
+      return { messages: [{ id: 'wamid.queued_delivered_5' }] };
+    }
+  });
+
+  const res = await processOutboundRetryJob(
+    {
+      messageId: 'msg_queued_1',
+      phoneNumberId: '1415694178296038',
+      accessToken: 'tok',
+      whatsappPhoneNumberId: 'wpn_1',
+      payload: { messaging_product: 'whatsapp', to: '919353333945', type: 'text', text: { body: 'Queued message 5' } }
+    },
+    { io: mockIo, fetchImpl: mockFetch, minIntervalMs: 0, pairCooldownMs: 0 }
+  );
+
+  assert.equal(res.waMessageId, 'wamid.queued_delivered_5');
+  assert.equal(updatedPayload.delivery_status, 'sent');
+  assert.equal(updatedPayload.wa_status, 'sent');
+  assert.equal(emitted.some((e) => e.event === 'whatsapp:status' && e.data.wa_status === 'sent'), true);
+  assert.equal(emitted.some((e) => e.event === 'whatsapp:message' && e.data.wa_message_id === 'wamid.queued_delivered_5'), true);
 });
