@@ -14,6 +14,7 @@ import { updateWhatsAppStatus } from '../utils/message-status.service.js';
 import { updateCampaignStatsFromWhatsApp } from '../utils/campaign-stats.service.js';
 import { sendPushNotification } from '../utils/one-signal.js';
 import { normalizeStoredPhone } from '../utils/phone-normalization.js';
+import { resolveWhatsappPhoneNumberMongoId, buildWhatsappSocketPayload } from '../utils/whatsapp-socket-payload.js';
 
 
 export const handleWebhookVerification = async (req, res) => {
@@ -65,6 +66,36 @@ const ALLOWED_MESSAGE_TYPES = new Set([
   'system', 'call', 'document', 'audio', 'location', 'interactive',
   'template', 'order', 'system_messages', 'reaction', 'unsupported', 'unknown'
 ]);
+
+const triggerInboundMessageReceivedAutomation = async ({
+  message,
+  whatsappPhoneNumber,
+  contactDoc,
+  content,
+  interactiveId
+}) => {
+  try {
+    const isFlowInteractive = interactiveId && String(interactiveId).includes('___');
+    const automationMessage = isFlowInteractive ? interactiveId : content;
+
+    await automationEngine.triggerEvent('message_received', {
+      message: automationMessage,
+      interactive_id: interactiveId,
+      senderNumber: message.from,
+      recipientNumber: whatsappPhoneNumber.display_phone_number,
+      messageType: message.type,
+      userId: whatsappPhoneNumber.user_id.toString(),
+      whatsappPhoneNumberId: whatsappPhoneNumber._id.toString(),
+      waMessageId: message.id,
+      waJid: message.from,
+      contactId: contactDoc?._id?.toString(),
+      timestamp: new Date(Number(message.timestamp) * 1000),
+      event_type: 'message_received'
+    });
+  } catch (automationError) {
+    console.error('Error triggering automation:', automationError);
+  }
+};
 
 const processDownstreamInboundTasks = async ({
   message,
@@ -157,6 +188,15 @@ const processDownstreamInboundTasks = async ({
   } catch (pushError) {
     console.error('Error queuing push notification:', pushError);
   }
+
+  // 7b. Automation (message_received) — run before appointment handlers so flows still fire
+  await triggerInboundMessageReceivedAutomation({
+    message,
+    whatsappPhoneNumber,
+    contactDoc,
+    content,
+    interactiveId
+  });
 
   // 8. Isolated Downstream Work (Interactive Appointment Questionnaires)
   const metadata = contactDoc.metadata || {};
@@ -417,28 +457,6 @@ const processDownstreamInboundTasks = async ({
     } catch (orderError) {
       console.error('Error saving WhatsApp order:', orderError);
     }
-  }
-
-  // 11. Isolated Downstream Work (Automation Event message_received)
-  try {
-    const isFlowInteractive = interactiveId && String(interactiveId).includes('___');
-    const automationMessage = isFlowInteractive ? interactiveId : content;
-
-    await automationEngine.triggerEvent("message_received", {
-      message: automationMessage,
-      interactive_id: interactiveId,
-      senderNumber: message.from,
-      recipientNumber: whatsappPhoneNumber.display_phone_number,
-      messageType: message.type,
-      userId: whatsappPhoneNumber.user_id.toString(),
-      whatsappPhoneNumberId: whatsappPhoneNumber._id.toString(),
-      waMessageId: message.id,
-      waJid: message.from,
-      contactId: contactDoc?._id?.toString(),
-      timestamp: new Date(Number(message.timestamp) * 1000),
-    });
-  } catch (automationError) {
-    console.error('Error triggering automation:', automationError);
   }
 
   // 12. Isolated Downstream Work (Chatbots, Out of Hours, Welcome, Fallback Messages)
@@ -948,43 +966,21 @@ export const handleStatusUpdate = async (req, res, io = null, changeContext = nu
             .lean();
 
           if (populatedMessage) {
-            const senderNumber = populatedMessage.sender_number;
-            const recipientNumber = populatedMessage.recipient_number;
+            const phoneMongoId = await resolveWhatsappPhoneNumberMongoId({
+              graphPhoneNumberId: value.metadata?.phone_number_id,
+              messageDoc: populatedMessage
+            });
+            const formattedMessage = buildWhatsappSocketPayload(populatedMessage, {
+              whatsappPhoneNumberId: phoneMongoId,
+              template: populatedMessage.template_id || null
+            });
 
-            const formattedMessage = {
-              id: populatedMessage._id.toString(),
-              content: populatedMessage.content,
-              interactiveData: populatedMessage.interactive_data,
-              messageType: populatedMessage.message_type,
-              fileUrl: populatedMessage.file_url || null,
-              template: populatedMessage.template_id || null,
-              createdAt: populatedMessage.wa_timestamp,
-              can_chat: true,
-              delivered_at: populatedMessage.delivered_at || null,
-              delivery_status: populatedMessage.delivery_status || 'pending',
-              is_delivered: populatedMessage.is_delivered || false,
-              is_seen: populatedMessage.is_seen || false,
-              seen_at: populatedMessage.seen_at || null,
-              wa_status: populatedMessage.wa_status || null,
-              direction: populatedMessage.direction || null,
-              contact_id: populatedMessage.contact_id?.toString(),
-              sender: {
-                id: senderNumber,
-                name: senderNumber,
-                contact_id: populatedMessage.contact_id?.toString()
-              },
-              recipient: {
-                id: recipientNumber,
-                name: recipientNumber
-              },
-              submission_id: populatedMessage.submission_id?._id || populatedMessage.submission_id || null,
-              fields: populatedMessage.submission_id?.fields || [],
-              user_id: populatedMessage.user_id?.toString(),
-              whatsapp_phone_number_id: populatedMessage.whatsapp_connection_id?.toString()
-            };
-
-            console.log("formattedMessage", formattedMessage);
-            io.emit('whatsapp:status', formattedMessage);
+            if (formattedMessage) {
+              io.emit('whatsapp:status', formattedMessage);
+              if (formattedMessage.direction === 'outbound') {
+                io.emit('whatsapp:message', formattedMessage);
+              }
+            }
           }
         }
 

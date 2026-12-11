@@ -66,7 +66,11 @@ function buildSocketPayload(updatedMessage, whatsappPhoneNumberId = null) {
     submission_id: updatedMessage.submission_id || null,
     fields: [],
     user_id: updatedMessage.user_id?.toString(),
-    whatsapp_phone_number_id: whatsappPhoneNumberId ? String(whatsappPhoneNumberId) : undefined
+    whatsapp_phone_number_id: whatsappPhoneNumberId
+      ? String(whatsappPhoneNumberId)
+      : (updatedMessage.metadata?.whatsappPhoneNumberId
+        ? String(updatedMessage.metadata.whatsappPhoneNumberId)
+        : null)
   };
 }
 

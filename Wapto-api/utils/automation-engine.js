@@ -303,8 +303,16 @@ class AutomationEngine {
             deleted_at: null
           }).lean();
         } else if (senderNumber) {
+          const phoneDigits = normalizeStoredPhone(senderNumber);
+          const phoneVariants = [
+            ...new Set([
+              senderNumber,
+              phoneDigits,
+              phoneDigits ? `+${phoneDigits}` : null
+            ].filter(Boolean))
+          ];
           contact = await Contact.findOne({
-            phone_number: senderNumber,
+            phone_number: { $in: phoneVariants },
             $or: [{ user_id: userId }, { created_by: userId }],
             deleted_at: null
           }).lean();
@@ -379,15 +387,14 @@ class AutomationEngine {
           const waitingNode = (flow.nodes || []).find((n) => n.id === waitingExecution.waiting_for_node_id);
           const waitingVar = waitingNode?.parameters?.variable_name || '';
           const isFiveStarFlow = flow.name === FIVE_STAR_FLOW_NAME_CONST;
-          const alwaysResetCmds = new Set(['menu', 'restart', 'start', 'reset']);
+          const alwaysResetCmds = new Set(['menu', 'restart', 'start', 'reset', 'stop', 'cancel']);
           const nonNameResetCmds = new Set(['hi', 'hello', 'hlo', 'hii', 'hey']);
 
           if (
-            isFiveStarFlow &&
-            (alwaysResetCmds.has(normalizedCmd) ||
-              (waitingVar !== 'customer_name' && nonNameResetCmds.has(normalizedCmd)))
+            alwaysResetCmds.has(normalizedCmd) ||
+            (isFiveStarFlow && waitingVar !== 'customer_name' && nonNameResetCmds.has(normalizedCmd))
           ) {
-            console.log(`[FiveStar] Reset keyword "${normalizedCmd}" received while waiting at ${waitingExecution.waiting_for_node_id}; starting fresh flow.`);
+            console.log(`[Automation] Reset keyword "${normalizedCmd}" received while waiting at ${waitingExecution.waiting_for_node_id}; allowing fresh triggers.`);
             await AutomationExecution.findByIdAndUpdate(waitingExecution._id, {
               status: 'cancelled',
               waiting_for_node_id: null,
@@ -522,12 +529,15 @@ class AutomationEngine {
             console.log(`Executing flow: ${flow.name} for message: ${message}`);
             await this.executeFlow(flow, {
               event_type: 'message_received',
+              eventType: 'message_received',
               message,
               messagePayload: normalizedMessagePayload,
               senderNumber,
               recipientNumber,
               userId,
               messageType,
+              message_type: messageType,
+              interactive_id: eventData.interactive_id || null,
               contactId: eventData.contactId || contact?._id?.toString() || null,
               contact,
               whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
@@ -983,11 +993,9 @@ class AutomationEngine {
       return false;
     }
 
-    if ((field === 'event_type' || field === 'eventType') && value === 'message_received') {
-      const isInteractive = data.interactive_id || (data.message && String(data.message).includes('___')) || data.messageType === 'interactive';
-      if (isInteractive) {
-        return false;
-      }
+    if ((field === 'event_type' || field === 'eventType') && operator === 'equals' && value === 'message_received') {
+      const evt = data.event_type || data.eventType;
+      if (evt == value) return true;
     }
 
     const fieldValue = this.getNestedValue(data, field);
@@ -1245,6 +1253,7 @@ class AutomationEngine {
           expiresAt: Date.now() + PHONE_TARGET_TTL_MS
         });
         messageParams.whatsappPhoneNumber = whatsappPhoneNumber;
+        messageParams.whatsappPhoneNumberId = messageParams.whatsappPhoneNumberId || whatsappPhoneNumber._id?.toString?.() || String(whatsappPhoneNumber._id);
       }
     } else if (inputData.whatsappConnectionId) {
       messageParams.connectionId = inputData.whatsappConnectionId;
@@ -2665,14 +2674,27 @@ class AutomationEngine {
     const rawTimeout = waitingNode?.parameters?.timeout_hours;
     const timeoutHours = rawTimeout !== undefined && rawTimeout !== null ? Number(rawTimeout) : 24;
 
-    if (!Number.isFinite(timeoutHours) || timeoutHours <= 0) {
-      return false;
-    }
-
     const lastUpdatedRaw = execution.updated_at || execution.started_at || execution.created_at;
     if (!lastUpdatedRaw) return false;
 
     const elapsedMs = Date.now() - new Date(lastUpdatedRaw).getTime();
+    const maxStaleMs = 72 * 3600 * 1000;
+    if (elapsedMs > maxStaleMs) {
+      await AutomationExecution.findByIdAndUpdate(execution._id, {
+        status: 'timed_out',
+        waiting_for_node_id: null,
+        next_node_id: null,
+        contact_identifier: null,
+        completed_at: new Date(),
+        error: 'Timed out (stale wait exceeded 72h)'
+      });
+      return true;
+    }
+
+    if (!Number.isFinite(timeoutHours) || timeoutHours <= 0) {
+      timeoutHours = 24;
+    }
+
     if (elapsedMs > timeoutHours * 3600 * 1000) {
       await AutomationExecution.findByIdAndUpdate(execution._id, {
         status: 'timed_out',

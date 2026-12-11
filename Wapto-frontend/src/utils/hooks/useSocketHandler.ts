@@ -349,19 +349,34 @@ export const useSocketHandler = () => {
 
   const handleMessage = useCallback(
     (newMessage: ChatMessage) => {
-      const expectedOwnerId = selectedWorkspace?.user_id || user?.id;
+      const workspaceOwnerId = selectedWorkspace?.user_id ? String(selectedWorkspace.user_id) : null;
+      const expectedOwnerId = workspaceOwnerId || (user?.id ? String(user.id) : null);
       try {
-        const isCorrectUser = !newMessage.user_id || newMessage.user_id === expectedOwnerId || newMessage.user_id === user?.id;
+        const msgUserId = newMessage.user_id ? String(newMessage.user_id) : null;
+        const isCorrectUser =
+          !msgUserId ||
+          !expectedOwnerId ||
+          msgUserId === expectedOwnerId ||
+          (user?.id && msgUserId === String(user.id)) ||
+          (user?.role === "agent" && workspaceOwnerId && msgUserId === workspaceOwnerId);
+
         if (!isCorrectUser) {
           console.warn("Received message for a different user, ignoring.");
           return;
         }
 
-        const isCurrentPhone = !newMessage.whatsapp_phone_number_id || newMessage.whatsapp_phone_number_id === selectedPhoneNumberId;
+        const msgPhoneId =
+          (newMessage as any).whatsapp_phone_number_id != null && (newMessage as any).whatsapp_phone_number_id !== ""
+            ? String((newMessage as any).whatsapp_phone_number_id)
+            : null;
+        const selectedPhone = selectedPhoneNumberId != null ? String(selectedPhoneNumberId) : null;
+        const isCurrentPhone = !msgPhoneId || !selectedPhone || msgPhoneId === selectedPhone;
 
         if (isCurrentPhone) {
           updateSidebar(newMessage);
           updateChatArea(newMessage);
+        } else if (newMessage.direction === "inbound") {
+          dispatch(chatApi.util.invalidateTags(["Chats"]));
         }
       } catch (error) {
         console.error("Error updating chat UI from socket:", error);

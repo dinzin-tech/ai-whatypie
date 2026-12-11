@@ -877,11 +877,18 @@ export default class BusinessAPIProvider extends BaseProvider {
           ? {
               queued: true,
               phone_number_id,
-              whatsappPhoneNumberId: params.whatsappPhoneNumberId ? String(params.whatsappPhoneNumberId) : null,
+              whatsappPhoneNumberId: params.whatsappPhoneNumberId
+                ? String(params.whatsappPhoneNumberId)
+                : (params.whatsappPhoneNumber?._id ? String(params.whatsappPhoneNumber._id) : null),
               whatsappPayload,
               retryReason: queuedRetryError.message
             }
-          : apiResponse,
+          : {
+              ...(apiResponse && typeof apiResponse === 'object' ? apiResponse : {}),
+              whatsappPhoneNumberId: params.whatsappPhoneNumberId
+                ? String(params.whatsappPhoneNumberId)
+                : (params.whatsappPhoneNumber?._id ? String(params.whatsappPhoneNumber._id) : null)
+            },
         interactive_data: messageMeta,
         provider: 'business_api',
         reply_message_id: params.replyMessageId || null,

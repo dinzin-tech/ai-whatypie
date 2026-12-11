@@ -14,6 +14,7 @@ const {
 import axios from 'axios';
 import fs from 'fs';
 import path from 'path';
+import { buildWhatsappSocketPayload } from '../../utils/whatsapp-socket-payload.js';
 
 const PROVIDER_TYPES = {
   BUSINESS_API: 'business_api',
@@ -32,6 +33,24 @@ class UnifiedWhatsAppService {
   setIO(io) {
     this.io = io;
     this.providers[PROVIDER_TYPES.BAILEY].setIO(io);
+  }
+
+  async emitOutboundMessageSocket(sendResult, { whatsappPhoneNumberId = null, skipCampaign = false } = {}) {
+    if (!this.io || skipCampaign || !sendResult?.messageId) return;
+    try {
+      const doc = await Message.findById(sendResult.messageId).lean();
+      if (!doc || doc.message_type === 'reaction') return;
+      const phoneId =
+        whatsappPhoneNumberId?.toString?.() ||
+        doc.metadata?.whatsappPhoneNumberId ||
+        null;
+      const payload = buildWhatsappSocketPayload(doc, { whatsappPhoneNumberId: phoneId });
+      if (payload) {
+        this.io.emit('whatsapp:message', payload);
+      }
+    } catch (err) {
+      console.error('[UnifiedService] Outbound socket emit failed:', err.message);
+    }
   }
 
   async getProvider(userId, connectionId = null) {
@@ -174,6 +193,13 @@ class UnifiedWhatsAppService {
       whatsappPhoneNumber = await WhatsappPhoneNumber.findById(whatsappPhoneNumberId)
         .populate('waba_id')
         .lean();
+    }
+
+    if (whatsappPhoneNumber?._id && !messageParams.whatsappPhoneNumberId) {
+      messageParams.whatsappPhoneNumberId = whatsappPhoneNumber._id.toString();
+    }
+    if (whatsappPhoneNumber && !messageParams.whatsappPhoneNumber) {
+      messageParams.whatsappPhoneNumber = whatsappPhoneNumber;
     }
 
     if (replyType && replyId) {
@@ -494,7 +520,12 @@ class UnifiedWhatsAppService {
         messageType: messageParams.messageType
       });
 
-      return await this.providers[providerType].sendMessage(userId, messageParams, connection);
+      const sendResult = await this.providers[providerType].sendMessage(userId, messageParams, connection);
+      await this.emitOutboundMessageSocket(sendResult, {
+        whatsappPhoneNumberId: whatsappPhoneNumber?._id || whatsappPhoneNumberId,
+        skipCampaign: Boolean(messageParams.fromCampaignSystem)
+      });
+      return sendResult;
     }
 
     let providerInfo;
@@ -504,7 +535,12 @@ class UnifiedWhatsAppService {
       providerInfo = await this.getProvider(userId, connectionId);
     }
 
-    return await providerInfo.provider.sendMessage(userId, messageParams, providerInfo.connection);
+    const sendResult = await providerInfo.provider.sendMessage(userId, messageParams, providerInfo.connection);
+    await this.emitOutboundMessageSocket(sendResult, {
+      whatsappPhoneNumberId: whatsappPhoneNumberId || messageParams.whatsappPhoneNumberId,
+      skipCampaign: Boolean(messageParams.fromCampaignSystem)
+    });
+    return sendResult;
   }
 
   getMediaTypeFromUrl(url) {
