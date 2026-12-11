@@ -3,14 +3,18 @@
 import { format, startOfMonth } from "date-fns";
 import { Calendar as CalendarIcon } from "lucide-react";
 import * as React from "react";
-import { DateRange } from "react-day-picker";
-
 import { Button } from "@/src/elements/ui/button";
 import { Calendar } from "@/src/elements/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/src/elements/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/src/elements/ui/select";
 import { cn } from "@/src/lib/utils";
 import { DashboardDateFilterData } from "@/src/types/dashboard";
+
+/** Aligns with react-day-picker range selection (avoids type import when package .d.ts is missing on server). */
+type DashboardDateRange = {
+  from: Date | undefined;
+  to?: Date;
+};
 
 export const presets = [
   { label: "Today", value: "today" },
@@ -22,7 +26,7 @@ export const presets = [
 
 export function DashboardDateFilter({ onFilterChange }: DashboardDateFilterData) {
   const [dateRange, setDateRange] = React.useState<string>("this_year");
-  const [customRange, setCustomRange] = React.useState<DateRange | undefined>({
+  const [customRange, setCustomRange] = React.useState<DashboardDateRange | undefined>({
     from: startOfMonth(new Date()),
     to: new Date(),
   });
@@ -40,7 +44,7 @@ export function DashboardDateFilter({ onFilterChange }: DashboardDateFilterData)
     }
   };
 
-  const handleCustomRangeChange = (range: DateRange | undefined) => {
+  const handleCustomRangeChange = (range: DashboardDateRange | undefined) => {
     setCustomRange(range);
     if (range?.from && range?.to) {
       onFilterChange({

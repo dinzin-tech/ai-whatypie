@@ -33,30 +33,49 @@ if [ "$(id -u)" -ne 0 ]; then
     SUDO="sudo"
 fi
 
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=3072}"
+export NEXT_TELEMETRY_DISABLED=1
+
+npm_ci_or_install() {
+    local dir="$1"
+    local omit_dev="${2:-false}"
+    cd "$dir"
+    if [ -f package-lock.json ]; then
+        if [ "$omit_dev" = "true" ]; then
+            npm ci --omit=dev --silent
+        else
+            npm ci --silent
+        fi
+    else
+        if [ "$omit_dev" = "true" ]; then
+            npm install --omit=dev --silent
+        else
+            npm install --silent
+        fi
+    fi
+}
+
 echo ">>> [1/7] Fetching and synchronizing Git branch: $TARGET_BRANCH..."
 git reset --hard HEAD || true
 git fetch origin "$TARGET_BRANCH"
 git checkout -f "$TARGET_BRANCH"
 git reset --hard "origin/$TARGET_BRANCH"
 
-echo ">>> [2/7] Installing production dependencies for Backend API..."
-cd "$APP_DIR/Wapto-api"
-rm -f package-lock.json
-npm install --omit=dev --silent
+echo ">>> [2/7] Stopping PM2 apps to free RAM for Next.js builds..."
+pm2 stop all 2>/dev/null || true
 
-echo ">>> [3/7] Compiling Tenant Frontend (Next.js)..."
-cd "$APP_DIR/Wapto-frontend"
-rm -f package-lock.json
-npm install --silent
-rm -rf .next
-npm run build
+echo ">>> [3/7] Installing production dependencies for Backend API..."
+npm_ci_or_install "$APP_DIR/Wapto-api" true
 
-echo ">>> [4/7] Compiling Super Admin Portal (Next.js)..."
-cd "$APP_DIR/Wapto-admin"
-rm -f package-lock.json
-npm install --silent
-rm -rf .next
-npm run build
+echo ">>> [4/7] Compiling Tenant Frontend (Next.js)..."
+npm_ci_or_install "$APP_DIR/Wapto-frontend" false
+rm -rf "$APP_DIR/Wapto-frontend/.next"
+(cd "$APP_DIR/Wapto-frontend" && npm run build)
+
+echo ">>> [5/7] Compiling Super Admin Portal (Next.js)..."
+npm_ci_or_install "$APP_DIR/Wapto-admin" false
+rm -rf "$APP_DIR/Wapto-admin/.next"
+(cd "$APP_DIR/Wapto-admin" && npm run build)
 
 # Validate or auto-generate NEXTAUTH_SECRET if missing in frontend
 if [ -f "$APP_DIR/Wapto-frontend/.env" ]; then
@@ -67,7 +86,7 @@ if [ -f "$APP_DIR/Wapto-frontend/.env" ]; then
     fi
 fi
 
-echo ">>> [5/7] Managing PM2 processes..."
+echo ">>> [6/7] Managing PM2 processes..."
 cd "$APP_DIR"
 # Ensure PM2 ecosystem is started or restarted with clean updated environment
 pm2 startOrRestart ops/ecosystem.config.cjs --update-env
@@ -76,7 +95,7 @@ sleep 4
 echo ">>> Current PM2 Process Status:"
 pm2 status
 
-echo ">>> [6/7] Configuring Nginx reverse proxy & automated SSL..."
+echo ">>> [7/7] Configuring Nginx reverse proxy & automated SSL..."
 TARGET_CONF="/etc/nginx/sites-available/whatypie.conf"
 TMP_CONF=$(mktemp)
 
@@ -136,7 +155,7 @@ if [ -d "$APP_DIR/Wapto-api/storage" ]; then
     $SUDO chmod -R 775 "$APP_DIR/Wapto-api/storage" 2>/dev/null || true
 fi
 
-echo ">>> [7/7] Verifying health checks..."
+echo ">>> Verifying health checks..."
 sleep 5
 
 # Verify API backend
