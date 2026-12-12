@@ -106,7 +106,7 @@ $SUDO chmod -R 755 /var/www/certbot
 
 if [ -f "$APP_DIR/ops/nginx/render-config.py" ] && [ -d /etc/nginx/sites-available ]; then
     # Generate initial HTTP/HTTPS config (with sudo so /etc/letsencrypt/live is readable)
-    $SUDO python3 "$APP_DIR/ops/nginx/render-config.py" --app-dir "$APP_DIR" --ssl-mode auto --output "$TMP_CONF"
+    $SUDO python3 "$APP_DIR/ops/nginx/render-config.py" --app-dir "$APP_DIR" --ssl-mode auto > "$TMP_CONF"
 
     # Extract domains from generated config or .env for certbot checks
     API_DOMAIN=$(grep -E '^\s*server_name\s+' "$TMP_CONF" | head -n 1 | awk '{print $2}' | tr -d ';')
@@ -142,7 +142,7 @@ if [ -f "$APP_DIR/ops/nginx/render-config.py" ] && [ -d /etc/nginx/sites-availab
         done
 
         # Re-render with active SSL certificates
-        $SUDO python3 "$APP_DIR/ops/nginx/render-config.py" --app-dir "$APP_DIR" --ssl-mode auto --output "$TMP_CONF"
+        $SUDO python3 "$APP_DIR/ops/nginx/render-config.py" --app-dir "$APP_DIR" --ssl-mode auto > "$TMP_CONF"
         if ! cmp -s "$TMP_CONF" "$TARGET_CONF" 2>/dev/null; then
             $SUDO cp "$TMP_CONF" "$TARGET_CONF"
             if $SUDO nginx -t >/dev/null 2>&1; then
