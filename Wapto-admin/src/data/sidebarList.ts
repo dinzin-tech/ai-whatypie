@@ -123,6 +123,12 @@ export const sidebarMenuData: MenuSection[] = [
       },
       {
         icon: "Globe",
+        label: "nav_website_control",
+        path: ROUTES.WebsiteControl,
+        permission: "update.landing_page",
+      },
+      {
+        icon: "Globe",
         label: "nav_homepage_builder",
         path: ROUTES.ManageLanding,
         permission: "update.landing_page",

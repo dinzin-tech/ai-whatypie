@@ -35,6 +35,7 @@ export const ROUTES = {
   ManagePagesAdd: "/page_management/add",
   ManagePagesEdit: "/page_management/edit",
   ManageLanding: "/landing_page_setup",
+  WebsiteControl: "/website_control",
   TemplatesLibrary: "/template_management",
   TemplatesLibraryAdd: "/template_management/add",
   TemplatesLibraryEdit: "/template_management/edit",

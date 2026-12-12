@@ -58,6 +58,9 @@ import EcommerceProduct from './ecommerce-product.model.js';
 import EcommerceOrder from './ecommerce-order.model.js';
 import EcommerceOrderStatusTemplate from './ecommerce-order-status-template.model.js';
 import LandingPage from './landing-page.model.js';
+import MarketingWebsite from './marketing-website.model.js';
+import MarketingBlog from './marketing-blog.model.js';
+import MarketingLead from './marketing-lead.model.js';
 import ApiKey from './api-key.model.js';
 import Widget from './widget.model.js';
 import ShortLink from './short-link.model.js';
@@ -149,6 +152,9 @@ const db = {
   EcommerceOrder,
   EcommerceOrderStatusTemplate,
   LandingPage,
+  MarketingWebsite,
+  MarketingBlog,
+  MarketingLead,
   ApiKey,
   Widget,
   ShortLink,
@@ -239,5 +245,5 @@ export {
   FacebookLeadForm,
   FacebookLead,
   Segment,
-  Plan, Template, Webhook, Subscription, PaymentHistory, AIModel, AgentTask, AutomationFlow, AutomationExecution, ChatAssignment, Contact, CustomField, Tag, Attachment, Campaign, DripCampaign, DripRecipient, UserSetting, EcommerceCatalog, EcommerceProduct, EcommerceOrder, EcommerceOrderStatusTemplate, LandingPage, ApiKey, Widget, ShortLink, ImportJob, ReplyMaterial, WorkingHours, Workspace, Sequence, SequenceStep, WabaConfiguration, Tax, GoogleAccount, GoogleCalendar, GoogleSheet, QuickReply, QuickReplyFavorite, KanbanFunnel , KanbanItem , connectDB
+  Plan, Template, Webhook, Subscription, PaymentHistory, AIModel, AgentTask, AutomationFlow, AutomationExecution, ChatAssignment, Contact, CustomField, Tag, Attachment, Campaign, DripCampaign, DripRecipient, UserSetting, EcommerceCatalog, EcommerceProduct, EcommerceOrder, EcommerceOrderStatusTemplate, LandingPage, MarketingWebsite, MarketingBlog, MarketingLead, ApiKey, Widget, ShortLink, ImportJob, ReplyMaterial, WorkingHours, Workspace, Sequence, SequenceStep, WabaConfiguration, Tax, GoogleAccount, GoogleCalendar, GoogleSheet, QuickReply, QuickReplyFavorite, KanbanFunnel , KanbanItem , connectDB
 };

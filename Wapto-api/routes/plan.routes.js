@@ -8,7 +8,8 @@ import {
     deletePlan,
     getActivePlans,
     getFeaturedPlans,
-    syncPlansToGateways
+    syncPlansToGateways,
+    togglePlanWebsite
 } from '../controllers/plan.controller.js';
 import { authenticate, authenticateUser, authorizeAdmin } from '../middlewares/auth.js';
 import { checkPermission } from '../middlewares/permission.js';
@@ -27,6 +28,7 @@ router.post('/create', checkPermission('create.plans'), createPlan);
 router.post('/sync', checkPermission('update.plans'), syncPlansToGateways);
 router.put('/:id', checkPermission('update.plans'), updatePlan);
 router.put('/:id/status', checkPermission('update.plans'), updatePlanStatus);
+router.put('/:id/website', checkPermission('update.plans'), togglePlanWebsite);
 router.delete('/', checkPermission('delete.plans'), deletePlan);
 
 export default router;

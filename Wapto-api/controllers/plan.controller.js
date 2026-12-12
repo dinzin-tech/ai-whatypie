@@ -1,6 +1,7 @@
 import { Plan, Setting } from '../models/index.js';
 import mongoose from 'mongoose';
 import { StripeService, RazorpayService, getRazorpay, PayPalService } from '../utils/payment-gateway.service.js';
+import { assignWebsiteFields, enforceSinglePopular, notifyMarketingCachePurge } from './public-plan.controller.js';
 
 
 const DEFAULT_PAGE = 1;
@@ -381,7 +382,12 @@ export const createPlan = async (req, res) => {
             warnings.push(`PayPal plan creation failed: ${paypalErr.message}`);
         }
 
+        assignWebsiteFields(newPlan, planData);
         await newPlan.save();
+        if (newPlan.is_popular) {
+            await enforceSinglePopular(newPlan._id);
+        }
+        notifyMarketingCachePurge();
 
         let responseMessage = 'Plan created successfully';
         if (warnings.length > 0) {
@@ -495,15 +501,22 @@ export const updatePlan = async (req, res) => {
             existingPlan.taxes = planData.taxes;
         }
 
+        assignWebsiteFields(existingPlan, planData);
+
         let warnings = [];
 
         const taxesChanged = planData.taxes !== undefined;
         stripePricingChanged = priceChanged || currencyChanged || billingCycleChanged || taxesChanged;
         razorpayPricingChanged = priceChanged || currencyChanged || billingCycleChanged || taxesChanged;
+        const paypalPricingChanged = priceChanged || currencyChanged || billingCycleChanged || taxesChanged;
 
-        if (stripePricingChanged && existingPlan.stripe_product_id && process.env.STRIPE_SECRET_KEY) {
+        let planWithTotal = null;
+        if (
+            (stripePricingChanged && existingPlan.stripe_product_id && process.env.STRIPE_SECRET_KEY) ||
+            (razorpayPricingChanged && getRazorpay()) ||
+            paypalPricingChanged
+        ) {
             await existingPlan.populate(['currency', 'taxes']);
-
             const calculateTotalPrice = (plan) => {
                 let total = plan.price;
                 if (plan.taxes && plan.taxes.length > 0) {
@@ -512,12 +525,13 @@ export const updatePlan = async (req, res) => {
                 }
                 return total;
             };
-
-            const planWithTotal = {
+            planWithTotal = {
                 ...existingPlan.toObject(),
                 price: calculateTotalPrice(existingPlan)
             };
+        }
 
+        if (stripePricingChanged && existingPlan.stripe_product_id && process.env.STRIPE_SECRET_KEY) {
             try {
                 const stripeResult = await StripeService.createPriceAndPaymentLinkForExistingProduct(
                     planWithTotal,
@@ -537,22 +551,6 @@ export const updatePlan = async (req, res) => {
         }
 
         if (razorpayPricingChanged && getRazorpay()) {
-            await existingPlan.populate(['currency', 'taxes']);
-
-            const calculateTotalPrice = (plan) => {
-                let total = plan.price;
-                if (plan.taxes && plan.taxes.length > 0) {
-                    const totalTaxRate = plan.taxes.reduce((sum, tax) => sum + (tax.rate || 0), 0);
-                    total = total * (1 + totalTaxRate / 100);
-                }
-                return total;
-            };
-
-            const planWithTotal = {
-                ...existingPlan.toObject(),
-                price: calculateTotalPrice(existingPlan)
-            };
-
             try {
                 const razorpayPlan = await RazorpayService.createPlan(planWithTotal);
                 if (razorpayPlan && razorpayPlan.id) {
@@ -564,8 +562,7 @@ export const updatePlan = async (req, res) => {
             }
         }
 
-        const paypalPricingChanged = priceChanged || currencyChanged || billingCycleChanged || taxesChanged;
-        if (paypalPricingChanged) {
+        if (paypalPricingChanged && planWithTotal) {
             try {
                 const paypalProduct = await PayPalService.createProduct(planWithTotal);
                 if (paypalProduct && paypalProduct.id) {
@@ -581,6 +578,10 @@ export const updatePlan = async (req, res) => {
         }
 
         await existingPlan.save();
+        if (existingPlan.is_popular) {
+            await enforceSinglePopular(existingPlan._id);
+        }
+        notifyMarketingCachePurge();
 
         let responseMessage = 'Plan updated successfully';
         if (warnings.length > 0) {
@@ -632,6 +633,7 @@ export const updatePlanStatus = async (req, res) => {
 
         plan.is_active = is_active;
         await plan.save();
+        notifyMarketingCachePurge();
 
         return res.status(200).json({
             success: true,
@@ -685,6 +687,7 @@ export const deletePlan = async (req, res) => {
             { _id: { $in: foundIds } },
             { $set: { deleted_at: new Date() } }
         );
+        notifyMarketingCachePurge();
 
         const response = {
             success: true,
@@ -882,12 +885,50 @@ export const syncPlansToGateways = async (req, res) => {
     }
 };
 
+export const togglePlanWebsite = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ success: false, message: 'Valid plan ID is required' });
+        }
+
+        const plan = await Plan.findOne({ _id: id, deleted_at: null });
+        if (!plan) {
+            return res.status(404).json({ success: false, message: 'Plan not found' });
+        }
+
+        assignWebsiteFields(plan, req.body || {});
+        if (req.body?.show_on_website === undefined) {
+            plan.show_on_website = !plan.show_on_website;
+        }
+        await plan.save();
+        if (plan.is_popular) {
+            await enforceSinglePopular(plan._id);
+        }
+        notifyMarketingCachePurge();
+
+        return res.status(200).json({
+            success: true,
+            message: plan.show_on_website ? 'Plan published to website' : 'Plan hidden from website',
+            data: plan
+        });
+    } catch (error) {
+        console.error('Error toggling website visibility:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to update website visibility',
+            error: error.message
+        });
+    }
+};
+
 export default {
     getAllPlans,
     getPlanById,
     createPlan,
     updatePlan,
     updatePlanStatus,
+    togglePlanWebsite,
     deletePlan,
     getActivePlans,
     getFeaturedPlans,

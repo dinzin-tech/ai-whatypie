@@ -13,6 +13,7 @@ import PlanBasicInfo from "./PlanBasicInfo";
 import PlanFeatures from "./PlanFeatures";
 import PlanPricing from "./PlanPricing";
 import PlanStatus from "./PlanStatus";
+import PlanWebsite, { featuresToText, textToFeatures } from "./PlanWebsite";
 
 interface AddPlansPageProps {
   id?: string;
@@ -44,6 +45,15 @@ const AddPlanPageContent = ({ id }: AddPlansPageProps) => {
     is_featured: false,
     is_active: true,
     sort_order: "0",
+    show_on_website: false,
+    website_group: "",
+    website_sort_order: "0",
+    is_popular: false,
+    is_custom_price: false,
+    tagline: "",
+    cta_label: "",
+    cta_url: "",
+    website_features_text: "",
     taxes: [] as string[],
     features: {
       contacts: "",
@@ -89,6 +99,15 @@ const AddPlanPageContent = ({ id }: AddPlansPageProps) => {
           is_featured: plan.is_featured ?? false,
           is_active: plan.is_active ?? true,
           sort_order: plan.sort_order != null ? plan.sort_order.toString() : "0",
+          show_on_website: plan.show_on_website ?? false,
+          website_group: plan.website_group || "",
+          website_sort_order: plan.website_sort_order != null ? plan.website_sort_order.toString() : "0",
+          is_popular: plan.is_popular ?? false,
+          is_custom_price: plan.is_custom_price ?? false,
+          tagline: plan.tagline || "",
+          cta_label: plan.cta_label || "",
+          cta_url: plan.cta_url || "",
+          website_features_text: featuresToText(plan.website_features),
           features: {
             contacts: plan.features?.contacts != null ? plan.features.contacts.toString() : "",
             template_bots: plan.features?.template_bots != null ? plan.features.template_bots.toString() : "",
@@ -180,6 +199,15 @@ const AddPlanPageContent = ({ id }: AddPlansPageProps) => {
         is_featured: formData.is_featured,
         is_active: formData.is_active,
         sort_order: parseInt(formData.sort_order) || 0,
+        show_on_website: formData.show_on_website,
+        website_group: formData.website_group,
+        website_sort_order: parseInt(formData.website_sort_order) || 0,
+        is_popular: formData.is_popular,
+        is_custom_price: formData.is_custom_price,
+        tagline: formData.tagline,
+        cta_label: formData.cta_label,
+        cta_url: formData.cta_url,
+        website_features: textToFeatures(formData.website_features_text),
         taxes: formData.billing_cycle === "free Trial" ? [] : formData.taxes,
         features: {
           contacts: formData.features.contacts ? parseInt(formData.features.contacts) : undefined,
@@ -294,6 +322,21 @@ const AddPlanPageContent = ({ id }: AddPlansPageProps) => {
                 is_active: formData.is_active,
               }}
               onFieldChange={handleStatusChange}
+            />
+
+            <PlanWebsite
+              formData={{
+                show_on_website: formData.show_on_website,
+                website_group: formData.website_group,
+                website_sort_order: formData.website_sort_order,
+                is_popular: formData.is_popular,
+                is_custom_price: formData.is_custom_price,
+                tagline: formData.tagline,
+                cta_label: formData.cta_label,
+                cta_url: formData.cta_url,
+                website_features_text: formData.website_features_text,
+              }}
+              onFieldChange={handlePricingChange}
             />
           </div>
 

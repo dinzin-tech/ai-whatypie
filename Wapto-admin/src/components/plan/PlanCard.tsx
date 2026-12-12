@@ -1,12 +1,15 @@
 "use client";
 
 import { Button } from "@/src/elements/ui/button";
+import { Switch } from "@/src/elements/ui/switch";
+import { useTogglePlanWebsiteMutation } from "@/src/redux/api/planApi";
 import ConfirmModal from "@/src/shared/ConfirmModal";
 import { PlanCardProps } from "@/src/types/components";
-import { Check, Pencil, Trash2, Zap } from "lucide-react";
+import { Check, Globe, Pencil, Trash2, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { useAppSelector } from "@/src/redux/hooks";
 import { numericFeatures, booleanFeatures } from "@/src/data/Plans";
 import { PlanFeatures } from "@/src/types/store";
@@ -17,8 +20,18 @@ const PlanCard = ({ plan, onDelete, isLoading, isHighlighted }: PlanCardProps) =
   const router = useRouter();
   const { t } = useTranslation();
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [toggleWebsite, { isLoading: togglingWebsite }] = useTogglePlanWebsiteMutation();
   const settings = useAppSelector((state) => state.settings.data);
   const defaultCurrencyCode = settings?.default_currency?.code || "USD";
+
+  const handleToggleWebsite = async (checked: boolean) => {
+    try {
+      await toggleWebsite({ id: plan._id, show_on_website: checked }).unwrap();
+      toast.success(checked ? "Plan is now shown on whatypie.in" : "Plan hidden from whatypie.in");
+    } catch {
+      toast.error("Failed to update website visibility");
+    }
+  };
 
   const handleDeleteClick = () => {
     setDeleteId(plan._id);
@@ -142,6 +155,26 @@ const PlanCard = ({ plan, onDelete, isLoading, isHighlighted }: PlanCardProps) =
               </li>
             ))}
           </ul>
+        </div>
+
+        {/* Website Visibility Toggle */}
+        <div
+          className="mb-4 px-3 py-2 rounded-lg border border-slate-100 dark:border-(--card-border-color) bg-slate-50/70 dark:bg-(--dark-body) flex items-center justify-between gap-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Globe className={`w-4 h-4 shrink-0 ${plan.show_on_website ? "text-(--text-green-primary)" : "text-slate-400"}`} />
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
+              {plan.show_on_website ? "Shown on whatypie.in" : "Hidden on website"}
+            </span>
+          </div>
+          <Can permission="update.plans">
+            <Switch
+              checked={Boolean(plan.show_on_website)}
+              disabled={togglingWebsite}
+              onCheckedChange={handleToggleWebsite}
+            />
+          </Can>
         </div>
 
         {/* Action Buttons */}

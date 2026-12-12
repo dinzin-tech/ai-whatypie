@@ -165,6 +165,45 @@ const planSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tax'
     }],
+    show_on_website: {
+        type: Boolean,
+        default: false
+    },
+    website_group: {
+        type: String,
+        default: '',
+        trim: true,
+        lowercase: true
+    },
+    website_sort_order: {
+        type: Number,
+        default: 0
+    },
+    is_popular: {
+        type: Boolean,
+        default: false
+    },
+    tagline: {
+        type: String,
+        default: ''
+    },
+    website_features: [{
+        text: { type: String, required: true },
+        included: { type: Boolean, default: true },
+        tooltip: { type: String, default: '' }
+    }],
+    cta_label: {
+        type: String,
+        default: ''
+    },
+    cta_url: {
+        type: String,
+        default: ''
+    },
+    is_custom_price: {
+        type: Boolean,
+        default: false
+    },
     deleted_at: {
         type: Date,
         default: null

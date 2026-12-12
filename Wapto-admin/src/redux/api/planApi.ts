@@ -68,6 +68,21 @@ export const planApi = baseApi.enhanceEndpoints({ addTagTypes: ["Plan"] }).injec
       invalidatesTags: [{ type: 'Plan', id: 'LIST' }],
     }),
 
+    togglePlanWebsite: builder.mutation<
+      { success: boolean; message: string; data: Plan },
+      { id: string; show_on_website: boolean; website_group?: string; is_popular?: boolean }
+    >({
+      query: ({ id, ...body }) => ({
+        url: `/plan/${id}/website`,
+        method: 'PUT',
+        body,
+      }),
+      invalidatesTags: (result, error, { id }) => [
+        { type: 'Plan', id },
+        { type: 'Plan', id: 'LIST' },
+      ],
+    }),
+
   }),
 });
 
@@ -77,4 +92,5 @@ export const {
   useCreatePlanMutation,
   useUpdatePlanMutation,
   useDeletePlanMutation,
+  useTogglePlanWebsiteMutation,
 } = planApi;
