@@ -7,6 +7,7 @@ import { PROVIDER_TYPES } from '../services/whatsapp/unified-whatsapp.service.js
 import appointmentService from '../services/appointment.service.js';
 import fivestarMenuService from '../services/fivestar-menu.service.js';
 import fivestarBotService from '../services/fivestar-bot.service.js';
+import abhayaBotService from '../services/abhayavastra-bot.service.js';
 import automationCache from './automation-cache.js';
 import { callAIModel } from './ai-utils.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -14,6 +15,7 @@ import { normalizeStoredPhone } from './phone-normalization.js';
 
 
 const FIVE_STAR_FLOW_NAME_CONST = 'Five Star WhatsApp Order Booking (No-AI)';
+const ABHAYA_VASTRA_FLOW_NAME_CONST = 'Abhaya Vastra WhatsApp Order Booking (No-AI)';
 const PHONE_TARGET_CACHE = new Map();
 const PHONE_TARGET_TTL_MS = 60 * 1000;
 
@@ -481,6 +483,68 @@ class AutomationEngine {
             if (shouldExecute || isFsButton || isTrackCmd || hasActiveStep) {
               console.log(`Executing Five Star Concierge turn for: ${message || eventData.interactive_id}`);
               await fivestarBotService.handleTurn({
+                event_type: 'message_received',
+                message,
+                interactive_id: eventData.interactive_id || null,
+                messagePayload: normalizedMessagePayload,
+                senderNumber,
+                recipientNumber,
+                userId,
+                messageType,
+                contactId: eventData.contactId || contact?._id?.toString() || null,
+                contact,
+                whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
+                timestamp: new Date()
+              });
+              break;
+            }
+            console.log(`Flow conditions not met for: ${flow.name}`);
+            continue;
+          }
+
+          const isAbhayaConcierge =
+            flow.name === ABHAYA_VASTRA_FLOW_NAME_CONST &&
+            Array.isArray(flow.nodes) &&
+            flow.nodes.some((n) => n?.parameters?.custom_logic === 'abhayavastra_bot_turn');
+
+          if (isAbhayaConcierge) {
+            const phoneOnlyTriggers = (flow.triggers || []).filter(t => t.event_type === 'message_received').map(t => ({
+              ...t,
+              conditions: Array.isArray(t.conditions)
+                ? t.conditions.filter(c => c.field === 'whatsappPhoneNumberId')
+                : t.conditions
+            }));
+            const phoneMatched = this.checkMessageTriggerConditions(
+              { ...flow, triggers: phoneOnlyTriggers },
+              message,
+              senderNumber,
+              recipientNumber,
+              messageType,
+              null,
+              eventData,
+              normalizedMessagePayload
+            );
+            if (!phoneMatched) {
+              console.log(`Flow conditions not met for: ${flow.name}`);
+              continue;
+            }
+
+            const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
+            const isAvButton = String(eventData.interactive_id || '').startsWith('av:');
+            const normalizedLowerMsg = String(message || '').trim().toLowerCase();
+            const isAvShortcut = [
+              'browse', 'categories', 'category', 'collection', 'collections',
+              'bestsellers', 'bestseller', 'best sellers', 'specials',
+              'new', 'new arrivals', 'latest', 'deals', 'offers', 'under 599', 'budget',
+              'track', 'track order', 'my order', 'status', 'order status', 'cancel'
+            ].includes(normalizedLowerMsg);
+            const hasActiveStep = !shouldExecute && !isAvButton && !isAvShortcut
+              ? await abhayaBotService.hasPendingInputStep(userId, eventData.whatsappPhoneNumberId, senderNumber)
+              : false;
+
+            if (shouldExecute || isAvButton || isAvShortcut || hasActiveStep) {
+              console.log(`Executing Abhaya Vastra Concierge turn for: ${message || eventData.interactive_id}`);
+              await abhayaBotService.handleTurn({
                 event_type: 'message_received',
                 message,
                 interactive_id: eventData.interactive_id || null,
@@ -2350,6 +2414,10 @@ class AutomationEngine {
 
     if (custom_logic === 'fivestar_bot_turn') {
       return await fivestarBotService.handleTurn(inputData);
+    }
+
+    if (custom_logic === 'abhayavastra_bot_turn') {
+      return await abhayaBotService.handleTurn(inputData);
     }
 
     if (custom_logic === 'fivestar_check_store') {

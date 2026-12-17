@@ -95,6 +95,8 @@ import PaymentGatewayConfig from './payment-gateway-config.model.js';
 import PaymentTransaction from './payment-transaction.model.js';
 import FiveStarCheckoutSession from './fivestar-checkout-session.model.js';
 import FiveStarBotSession from './fivestar-bot-session.model.js';
+import AbhayaVastraCheckoutSession from './abhayavastra-checkout-session.model.js';
+import AbhayaVastraBotSession from './abhayavastra-bot-session.model.js';
 import FacebookConnection from './facebook-connection.model.js';
 import FacebookPage from './facebook-page.model.js';
 import FacebookAdCampaign from './facebook-ad-campaign.model.js';
@@ -194,6 +196,8 @@ const db = {
   PaymentTransaction,
   FiveStarCheckoutSession,
   FiveStarBotSession,
+  AbhayaVastraCheckoutSession,
+  AbhayaVastraBotSession,
   FacebookConnection,
   FacebookPage,
   FacebookAdCampaign,
@@ -236,6 +240,8 @@ export {
   PaymentTransaction,
   FiveStarCheckoutSession,
   FiveStarBotSession,
+  AbhayaVastraCheckoutSession,
+  AbhayaVastraBotSession,
   FacebookConnection,
   FacebookPage,
   FacebookAdCampaign,

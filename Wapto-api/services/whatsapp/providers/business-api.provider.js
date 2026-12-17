@@ -658,6 +658,8 @@ export default class BusinessAPIProvider extends BaseProvider {
           absLocalPath = path.join(process.cwd(), cleanRel);
         } else if (file.url.startsWith('/tmp-fivestar-menu/')) {
           absLocalPath = path.join(os.tmpdir(), 'whatypie-fivestar-menu', path.basename(cleanRel));
+        } else if (file.url.startsWith('/tmp-abhayavastra-catalog/')) {
+          absLocalPath = path.join(os.tmpdir(), 'whatypie-abhayavastra-catalog', path.basename(cleanRel));
         }
         if (absLocalPath && fs.existsSync(absLocalPath)) {
           const stat = fs.statSync(absLocalPath);
