@@ -162,17 +162,51 @@ async function prepareRazorpayCheckoutParams(session, snapshot) {
 export async function renderAbhayaCheckoutPage(req, res) {
   try {
     const token = String(req.params.token || '').trim();
+    const wantsJson =
+      String(req.query?.format || '').toLowerCase() === 'json' ||
+      String(req.headers?.accept || '').includes('application/json');
+
     if (!token) {
-      return res.status(400).send('Invalid checkout link.');
+      return wantsJson ? res.status(400).json({ ok: false, error: 'Invalid checkout link.' }) : res.status(400).send('Invalid checkout link.');
     }
 
     const session = await AbhayaVastraCheckoutSession.findOne({ token }).lean();
     if (!session) {
+      if (wantsJson) {
+        return res.status(404).json({ ok: false, error: 'Checkout link not found or expired.' });
+      }
       return res
         .status(404)
         .send(
-          '<!DOCTYPE html><html><body style="font-family:sans-serif;background:#0e0c0a;color:#f5efe6;padding:32px;text-align:center;"><h2>Checkout link not found or expired</h2><p>Please reply <b>shop</b> on WhatsApp to start a fresh order.</p></body></html>'
+          '<!DOCTYPE html><html><body style="font-family:sans-serif;background:#F7F2EA;color:#2B1A1C;padding:32px;text-align:center;"><h2>Checkout link not found or expired</h2><p>Please reply <b>shop</b> on WhatsApp to start a fresh order.</p></body></html>'
         );
+    }
+
+    if (wantsJson) {
+      const whatsappUrl = await resolveWhatsAppChatUrl(session);
+      return res.json({
+        ok: true,
+        whatsapp_url: whatsappUrl,
+        session: {
+          token: session.token,
+          status: session.status,
+          customer_name: session.customer_name,
+          customer_phone: session.customer_phone,
+          customer_email: session.customer_email || '',
+          address: session.address,
+          city: session.city,
+          state: session.state || '',
+          zip: session.zip,
+          items: Array.isArray(session.items) ? session.items : [],
+          subtotal: Number(session.subtotal) || 0,
+          discount: Number(session.discount) || 0,
+          shipping_charge: Number(session.shipping_charge) || 0,
+          total: Number(session.total) || 0,
+          coupon_code: session.coupon_code || '',
+          store_order_number: session.store_order_number || '',
+          store_tracking_url: resolveTrackingHref(session.store_tracking_url, session.store_order_number)
+        }
+      });
     }
 
     const items = Array.isArray(session.items) ? session.items : [];
@@ -578,6 +612,36 @@ export async function completeAbhayaCheckoutPayment(req, res) {
     return res.status(500).json({ ok: false, error: error.message || 'Failed to complete order.' });
   } finally {
     inFlightTokens.delete(token);
+  }
+}
+
+export async function getAbhayaSessionInfo(req, res) {
+  try {
+    const code = String(req.params.code || '').trim();
+    if (!code) {
+      return res.status(400).json({ ok: false, error: 'Session code is required.' });
+    }
+    const botSession = await AbhayaVastraBotSession.findOne({ short_code: code }).lean();
+    if (!botSession) {
+      return res.status(404).json({ ok: false, error: 'Session not found.' });
+    }
+    const whatsappUrl = await resolveWhatsAppChatUrl(botSession);
+    return res.json({
+      ok: true,
+      short_code: code,
+      user_id: String(botSession.user_id || ''),
+      whatsapp_phone_id: String(botSession.whatsapp_phone_id || ''),
+      customer_phone: String(botSession.customer_phone || ''),
+      customer_name: String(botSession.customer_name || ''),
+      customer_email: botSession.customer_email === '__skipped__' ? '' : String(botSession.customer_email || ''),
+      address: String(botSession.customer_address || ''),
+      city: String(botSession.customer_city || ''),
+      state: String(botSession.customer_state || ''),
+      zip: String(botSession.customer_zip || ''),
+      whatsapp_url: whatsappUrl
+    });
+  } catch (error) {
+    return res.status(500).json({ ok: false, error: error.message || 'Unable to fetch session info.' });
   }
 }
 

@@ -19,6 +19,7 @@ const {
   completeAbhayaCheckoutPayment,
   renderAbhayaShopPage,
   renderAbhayaShopByCode,
+  getAbhayaSessionInfo,
   trackAbhayaOrder,
   serveAbhayaCatalogMedia,
   createAbhayaShopSession
@@ -416,19 +417,32 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
     else process.env.FIVESTAR_ORDER_BASE_URL = prevFsBase;
   });
 
-  // 1. Greeting -> Welcome cta_url uses Abhaya Vastra URL (not Five Star) and Banner image (not T-shirt)
+  // 1. Greeting -> Welcome cta_url uses https://abhayavastra.store/wa-shop/... (Razorpay-approved domain, never api.whatypie.in or fivestar) and Banner image
   await sendTurn('Hi');
   const welcomeMsg = sentMessages.at(-1);
   assert.strictEqual(welcomeMsg.interactiveType, 'cta_url');
   assert.strictEqual(welcomeMsg.buttonParams.display_text, 'Shop Online 🛍️');
-  assert.ok(welcomeMsg.buttonParams.url.startsWith('https://api.whatypie.example.com/api/abhayavastra/m/'));
+  assert.ok(
+    welcomeMsg.buttonParams.url.startsWith('https://abhayavastra.store/wa-shop/'),
+    `Expected https://abhayavastra.store/wa-shop/..., got ${welcomeMsg.buttonParams.url}`
+  );
+  assert.ok(!welcomeMsg.buttonParams.url.includes('whatypie'));
   assert.ok(!welcomeMsg.buttonParams.url.includes('fivestar'));
   assert.ok(welcomeMsg.mediaUrl.includes('pbanner_8_'), `Expected banner image, got ${welcomeMsg.mediaUrl}`);
   assert.ok(welcomeMsg.messageText.includes('Timeless Styles. Everyday Confidence.'));
 
-  const shortCode = welcomeMsg.buttonParams.url.split('/api/abhayavastra/m/')[1];
+  const shortCode = welcomeMsg.buttonParams.url.split('/wa-shop/')[1];
 
-  // 2. Visual shop renders by short code with hero banner & optimized product grid
+  // 2. Session info JSON API + Visual shop fallback
+  let sessionInfoJson = null;
+  await getAbhayaSessionInfo(
+    { params: { code: shortCode } },
+    { json: (d) => { sessionInfoJson = d; }, status: () => ({ json: (d) => { sessionInfoJson = d; } }) }
+  );
+  assert.strictEqual(sessionInfoJson.ok, true);
+  assert.strictEqual(sessionInfoJson.short_code, shortCode);
+  assert.strictEqual(sessionInfoJson.customer_phone, '919876543210');
+
   let shopHtml = '';
   await renderAbhayaShopByCode(
     { params: { code: shortCode }, query: {} },
@@ -481,13 +495,25 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
   await sendTurn('Bangalore, Karnataka - 560001');
   const payCta = sentMessages.at(-1);
   assert.strictEqual(payCta.interactiveType, 'cta_url');
-  assert.ok(payCta.buttonParams.url.includes('/api/abhayavastra/checkout/'));
+  assert.ok(
+    payCta.buttonParams.url.startsWith('https://abhayavastra.store/wa-checkout/'),
+    `Expected https://abhayavastra.store/wa-checkout/..., got ${payCta.buttonParams.url}`
+  );
 
-  const token = payCta.buttonParams.url.split('/api/abhayavastra/checkout/')[1];
+  const token = payCta.buttonParams.url.split('/wa-checkout/')[1];
   const savedCheckout = checkoutSessions.get(token);
   assert.ok(savedCheckout, 'Checkout session should be created');
   assert.strictEqual(savedCheckout.customer_name, 'Aarav Rao');
   assert.strictEqual(savedCheckout.zip, '560001');
+
+  let checkoutJson = null;
+  await renderAbhayaCheckoutPage(
+    { params: { token }, query: { format: 'json' }, headers: {} },
+    { json: (d) => { checkoutJson = d; }, status: () => ({ json: (d) => { checkoutJson = d; } }) }
+  );
+  assert.strictEqual(checkoutJson.ok, true);
+  assert.strictEqual(checkoutJson.session.customer_name, 'Aarav Rao');
+  assert.strictEqual(checkoutJson.session.items.length, 2);
 
   // 10. Init payment & complete payment -> submits to Abhaya Vastra store & sends WhatsApp receipt
   let initJson = null;

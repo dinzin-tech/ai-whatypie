@@ -189,13 +189,10 @@ class AbhayaVastraBotService {
     await this.saveSession(session);
 
     const hero = await abhayaCatalogService.buildWelcomeHeroPayload(snapshot);
-    const baseUrl = abhayaCatalogService.getPublicOrderBaseUrl();
-    const shortVisualUrl =
-      baseUrl && session.short_code
-        ? `${baseUrl}/api/abhayavastra/m/${session.short_code}`
-        : baseUrl
-          ? `${baseUrl}/api/abhayavastra/shop`
-          : abhayaCatalogService.getStoreUrl();
+    const storeUrl = abhayaCatalogService.getStoreUrl();
+    const shortVisualUrl = session.short_code
+      ? `${storeUrl}/wa-shop/${session.short_code}`
+      : `${storeUrl}/wa-shop`;
 
     const banner = abhayaCatalogService.getIstGreetingBanner();
     const totalItems = snapshot.items?.length || 0;
@@ -781,10 +778,8 @@ class AbhayaVastraBotService {
       status: 'pending_payment'
     });
 
-    const baseRoot = abhayaCatalogService.getPublicOrderBaseUrl();
-    const checkoutUrl = baseRoot
-      ? `${baseRoot}/api/abhayavastra/checkout/${token}`
-      : `${abhayaCatalogService.getStoreUrl()}/checkout`;
+    const storeUrl = abhayaCatalogService.getStoreUrl();
+    const checkoutUrl = `${storeUrl}/wa-checkout/${token}`;
 
     session.step = 'idle';
     session.last_checkout_token = token;
