@@ -610,32 +610,40 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
     const userId = String(overrides.u ?? req.query?.u ?? '').trim();
     const phoneId = String(overrides.p ?? req.query?.p ?? '').trim();
     const customerPhone = String(overrides.c ?? req.query?.c ?? '').trim();
+    const whatsappUrl = await resolveWhatsAppChatUrl(phoneId ? { whatsapp_phone_id: phoneId } : null);
 
-    const itemsPayload = await Promise.all(
-      (snapshot.items || []).map(async (it) => {
-        const imgUrl = await abhayaCatalogService.resolveItemImageUrl(it);
-        return {
-          id: it.id,
-          name: it.name,
-          description: it.description || '',
-          price: Number(it.price) || 0,
-          mrp: Number(it.mrp) || Number(it.price) || 0,
-          discount_pct: Number(it.discount_pct) || 0,
-          category_id: it.category_id,
-          category_name: it.category_name,
-          colors: it.colors || [],
-          sizes: it.sizes || ['Free'],
-          is_combo: Boolean(it.is_combo),
-          male_sizes: it.male_sizes || [],
-          female_sizes: it.female_sizes || [],
-          isBestseller: Boolean(it.isBestseller),
-          isNewArrival: Boolean(it.isNewArrival),
-          image: abhayaCatalogService.toProxyMediaUrl(imgUrl)
-        };
-      })
-    );
+    // Browsers natively support WebP directly from CDN — no blocking server-side Sharp conversion on page load
+    const itemsPayload = (snapshot.items || []).map((it) => {
+      const gallery = Array.isArray(it.multipleImages) && it.multipleImages.length
+        ? it.multipleImages
+        : [it.image, it.hoverImage].filter(Boolean);
+      return {
+        id: it.id,
+        name: it.name,
+        description: it.description || '',
+        price: Number(it.price) || 0,
+        mrp: Number(it.mrp) || Number(it.price) || 0,
+        discount_pct: Number(it.discount_pct) || 0,
+        category_id: it.category_id,
+        category_name: it.category_name,
+        colors: it.colors || [],
+        sizes: it.sizes || ['Free'],
+        is_combo: Boolean(it.is_combo),
+        male_sizes: it.male_sizes || [],
+        female_sizes: it.female_sizes || [],
+        isBestseller: Boolean(it.isBestseller),
+        isNewArrival: Boolean(it.isNewArrival),
+        image: it.image || gallery[0] || '',
+        hoverImage: it.hoverImage || gallery[1] || '',
+        images: gallery.slice(0, 5)
+      };
+    });
 
-    const addonPayload = await abhayaCatalogService.pickAddonSuggestion(snapshot, '');
+    const heroBanner = snapshot.banners?.[0] || null;
+    const addonRaw = (snapshot.items || []).find(
+      (it) => /accessor/i.test(it.category_name || '') && it.price <= 199
+    ) || (snapshot.items || []).find((it) => /accessor/i.test(it.category_name || '')) || null;
+
     const bootstrapData = {
       store_name: 'Abhaya Vastra',
       shipping_charge: snapshot.shipping_charge || 0,
@@ -644,6 +652,7 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
       user_id: userId,
       whatsapp_phone_id: phoneId,
       customer_phone: customerPhone,
+      whatsapp_url: whatsappUrl,
       prefill: {
         name: overrides.name || '',
         email: overrides.email || '',
@@ -654,69 +663,122 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
       },
       categories: snapshot.categories || [],
       items: itemsPayload,
-      addon_item: addonPayload?.has_addon_suggestion
+      addon_item: addonRaw
         ? {
-            id: addonPayload.addon_id,
-            name: addonPayload.addon_name,
-            price: Number(addonPayload.addon_price) || 0,
-            color: addonPayload.addon_color || '',
-            size: addonPayload.addon_size || 'Free',
-            image: abhayaCatalogService.toProxyMediaUrl(addonPayload.addon_image_url)
+            id: addonRaw.id,
+            name: addonRaw.name,
+            price: Number(addonRaw.price) || 0,
+            color: addonRaw.default_color || addonRaw.colors?.[0] || '',
+            size: addonRaw.sizes?.[0] || 'Free',
+            image: addonRaw.image || ''
           }
         : null
     };
+
+    const bannerImg = heroBanner?.mobile_image_url || heroBanner?.image_url || '';
+    const bannerHtml = heroBanner
+      ? `<div class="hero">
+          ${bannerImg ? `<img src="${escapeHtml(bannerImg)}" alt="${escapeHtml(heroBanner.title || 'Abhaya Vastra')}" class="hero-img" />` : ''}
+          <div class="hero-overlay">
+            <div class="hero-tag">NEW COLLECTION</div>
+            <div class="hero-title">${escapeHtml(heroBanner.title || 'Timeless Styles. Everyday Confidence.')}</div>
+            ${heroBanner.subtitle ? `<div class="hero-sub">${escapeHtml(heroBanner.subtitle)}</div>` : ''}
+          </div>
+        </div>`
+      : '';
 
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Shop Online — Abhaya Vastra</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Abhaya Vastra — Official WhatsApp Store</title>
   <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
   <style>
-    body{margin:0;background:#0d0b09;color:#f5efe6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:96px;}
-    .wrap{max-width:680px;margin:0 auto;padding:16px;}
-    .cats{display:flex;gap:8px;overflow-x:auto;padding:10px 0;scrollbar-width:none;}
-    .cat{background:#191510;border:1px solid #352c1e;color:#e5dccb;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;}
-    .cat.active{background:#d4af37;color:#111;border-color:#d4af37;}
-    .card{display:flex;gap:12px;align-items:center;background:#16130f;border:1px solid #2d2519;border-radius:14px;padding:12px;margin-bottom:10px;}
-    .thumb{width:82px;height:82px;border-radius:10px;object-fit:cover;background:#221c15;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:26px;}
-    .btn{background:#d4af37;color:#111;border:none;border-radius:10px;padding:9px 14px;font-weight:800;cursor:pointer;white-space:nowrap;}
-    .btn-ghost{background:#1e1912;color:#d4af37;border:1px solid #4a3d28;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;}
-    .pill{display:inline-block;padding:6px 12px;border-radius:8px;border:1px solid #3a3022;background:#120f0b;color:#f5efe6;font-size:13px;cursor:pointer;margin:4px 4px 0 0;}
-    .pill.active{background:#d4af37;color:#111;border-color:#d4af37;font-weight:700;}
-    .qtybar{display:flex;align-items:center;gap:8px;background:#221c15;border:1px solid #4a3d28;border-radius:10px;padding:4px 8px;}
-    .qbtn{background:none;border:none;color:#d4af37;font-size:18px;font-weight:800;cursor:pointer;padding:0 6px;}
-    .bar{position:fixed;bottom:0;left:0;right:0;background:#16130f;border-top:1px solid #3a3022;padding:12px 16px;display:flex;justify-content:center;z-index:20;}
-    .bar-in{max-width:680px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;}
-    .modal{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:flex-end;justify-content:center;z-index:50;}
-    .sheet{background:#16130f;border-top:1px solid #3a3022;border-radius:18px 18px 0 0;width:100%;max-width:680px;max-height:90vh;overflow-y:auto;padding:20px;box-sizing:border-box;}
-    .upsell{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#1f1911;border:1px dashed #d4af37;border-radius:12px;padding:10px 12px;margin-top:12px;}
-    input,select{width:100%;box-sizing:border-box;background:#100d0a;border:1px solid #3a3022;color:#fff7e8;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:6px;}
+    :root{--bg:#0c0a08;--card:#16130f;--line:#2e261a;--gold:#d4af37;--gold2:#f3d478;--ink:#f6f0e6;--muted:#b2a592;}
+    *{box-sizing:border-box;}
+    body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding-bottom:98px;-webkit-font-smoothing:antialiased;}
+    .topbar{position:sticky;top:0;z-index:30;background:rgba(12,10,8,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);}
+    .topbar-in{max-width:900px;margin:0 auto;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;}
+    .wrap{max-width:900px;margin:0 auto;padding:14px;}
+    .hero{position:relative;border-radius:16px;overflow:hidden;border:1px solid var(--line);margin-bottom:14px;min-height:165px;background:#1a1510;}
+    .hero-img{width:100%;height:200px;object-fit:cover;display:block;filter:brightness(.72);}
+    .hero-overlay{position:absolute;inset:0;background:linear-gradient(180deg,rgba(12,10,8,.15) 0%,rgba(12,10,8,.88) 100%);display:flex;flex-direction:column;justify-content:flex-end;padding:16px;}
+    .hero-tag{display:inline-block;align-self:flex-start;background:rgba(212,175,55,.18);border:1px solid var(--gold);color:var(--gold2);font-size:10px;font-weight:800;letter-spacing:1px;padding:3px 8px;border-radius:999px;margin-bottom:6px;}
+    .hero-title{font-size:19px;font-weight:800;color:#fff;line-height:1.2;}
+    .hero-sub{font-size:12px;color:#e0d6c6;margin-top:4px;line-height:1.35;}
+    .controls{display:flex;gap:8px;align-items:center;}
+    .controls input{flex:1;margin-top:0;}
+    .controls select{width:auto;min-width:128px;margin-top:0;}
+    .cats{display:flex;gap:8px;overflow-x:auto;padding:12px 0 6px;scrollbar-width:none;}
+    .cats::-webkit-scrollbar{display:none;}
+    .cat{background:#181410;border:1px solid #352c1e;color:#e5dccb;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer;}
+    .cat.active{background:var(--gold);color:#111;border-color:var(--gold);font-weight:800;}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px;}
+    @media(min-width:680px){.grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;}}
+    .pcard{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;}
+    .pimg-wrap{position:relative;aspect-ratio:4/5;background:#201a13;cursor:pointer;overflow:hidden;}
+    .pimg{width:100%;height:100%;object-fit:cover;display:block;}
+    .pbadge{position:absolute;top:8px;left:8px;background:rgba(12,10,8,.82);border:1px solid var(--gold);color:var(--gold2);font-size:10px;font-weight:800;padding:3px 7px;border-radius:999px;}
+    .pdisc{position:absolute;top:8px;right:8px;background:#14532d;color:#bbf7d0;font-size:10px;font-weight:800;padding:3px 7px;border-radius:999px;}
+    .pbody{padding:10px;display:flex;flex-direction:column;flex:1;justify-content:space-between;gap:8px;}
+    .pcat{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;}
+    .pname{font-weight:700;font-size:14px;line-height:1.28;color:#fff7e8;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;}
+    .pprice{font-weight:800;color:var(--gold);font-size:15px;}
+    .pmrp{text-decoration:line-through;color:#786c5a;font-size:12px;font-weight:400;margin-left:4px;}
+    .btn{background:var(--gold);color:#111;border:none;border-radius:10px;padding:9px 12px;font-weight:800;cursor:pointer;white-space:nowrap;font-size:13px;}
+    .btn:disabled{opacity:.6;cursor:not-allowed;}
+    .btn-ghost{background:#1e1912;color:var(--gold);border:1px solid #4a3d28;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:4px;}
+    .pill{display:inline-block;padding:7px 13px;border-radius:9px;border:1px solid #3a3022;background:#110e0b;color:var(--ink);font-size:13px;cursor:pointer;margin:4px 5px 0 0;}
+    .pill.active{background:var(--gold);color:#111;border-color:var(--gold);font-weight:800;}
+    .qtybar{display:inline-flex;align-items:center;gap:10px;background:#221c15;border:1px solid #4a3d28;border-radius:10px;padding:5px 10px;}
+    .qbtn{background:none;border:none;color:var(--gold);font-size:18px;font-weight:800;cursor:pointer;padding:0 6px;}
+    .bar{position:fixed;bottom:0;left:0;right:0;background:rgba(22,19,15,.97);backdrop-filter:blur(8px);border-top:1px solid #3a3022;padding:12px 16px;display:flex;justify-content:center;z-index:25;}
+    .bar-in{max-width:900px;width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;}
+    .modal{position:fixed;inset:0;background:rgba(0,0,0,.82);display:none;align-items:flex-end;justify-content:center;z-index:50;}
+    .sheet{background:var(--card);border-top:1px solid #3a3022;border-radius:18px 18px 0 0;width:100%;max-width:680px;max-height:90vh;overflow-y:auto;padding:20px;}
+    .upsell{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#1f1911;border:1px dashed var(--gold);border-radius:12px;padding:10px 12px;margin-top:12px;}
+    input,select{width:100%;background:#100d0a;border:1px solid #3a3022;color:#fff7e8;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:6px;}
     .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+    .gstrip{display:flex;gap:8px;overflow-x:auto;margin-top:10px;}
+    .gthumb{width:64px;height:80px;border-radius:8px;object-fit:cover;border:2px solid transparent;cursor:pointer;flex-shrink:0;}
+    .gthumb.active{border-color:var(--gold);}
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+  <div class="topbar">
+    <div class="topbar-in">
       <div>
-        <div style="font-size:21px;font-weight:800;color:#d4af37;letter-spacing:0.4px;">ABHAYA VASTRA</div>
-        <div style="font-size:12px;color:#b8ab96;">${itemsPayload.length} Styles • ${bootstrapData.shipping_charge === 0 ? 'Free Shipping' : 'Shipping ₹' + bootstrapData.shipping_charge}</div>
+        <div style="font-size:19px;font-weight:900;color:var(--gold);letter-spacing:0.6px;">ABHAYA VASTRA</div>
+        <div style="font-size:11px;color:var(--muted);">${itemsPayload.length} Styles • ${bootstrapData.shipping_charge === 0 ? 'Free Pan-India Shipping' : 'Shipping ₹' + bootstrapData.shipping_charge}</div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <button class="btn-ghost" onclick="openTrackModal()">📦 Track Order</button>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn-ghost" onclick="openTrackModal()">📦 Track</button>
+        <a class="btn-ghost" href="${escapeHtml(whatsappUrl)}">💬 Chat</a>
       </div>
     </div>
-    <input id="searchInput" placeholder="Search sarees, t-shirts, vest tops, accessories..." oninput="renderMenu()" style="margin-top:12px;" />
+  </div>
+
+  <div class="wrap">
+    ${bannerHtml}
+    <div class="controls">
+      <input id="searchInput" placeholder="Search sarees, t-shirts, vest tops..." oninput="renderMenu()" />
+      <select id="sortSelect" onchange="renderMenu()">
+        <option value="featured">Featured</option>
+        <option value="bestseller">Bestsellers</option>
+        <option value="price_asc">Price: Low–High</option>
+        <option value="price_desc">Price: High–Low</option>
+      </select>
+    </div>
     <div id="catBar" class="cats"></div>
-    <div id="menuList"></div>
+    <div id="menuList" class="grid"></div>
   </div>
 
   <div id="cartBar" class="bar" style="display:none;">
     <div class="bar-in">
       <div>
-        <div id="barCount" style="font-size:13px;color:#b8ab96;"></div>
-        <div id="barTotal" style="font-size:18px;font-weight:800;color:#d4af37;"></div>
+        <div id="barCount" style="font-size:13px;color:var(--muted);"></div>
+        <div id="barTotal" style="font-size:18px;font-weight:800;color:var(--gold);"></div>
       </div>
       <button class="btn" style="padding:12px 20px;font-size:15px;" onclick="openCart()">View Bag &amp; Pay →</button>
     </div>
@@ -725,21 +787,31 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
   <div id="variantModal" class="modal" onclick="if(event.target===this)closeVariantModal()">
     <div class="sheet">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div id="varTitle" style="font-size:18px;font-weight:800;color:#d4af37;"></div>
-        <button onclick="closeVariantModal()" style="background:none;border:none;color:#b8ab96;font-size:20px;cursor:pointer;">✕</button>
+        <div id="varTitle" style="font-size:18px;font-weight:800;color:var(--gold);"></div>
+        <button onclick="closeVariantModal()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;">✕</button>
       </div>
-      <div id="varMeta" style="font-size:13px;color:#b8ab96;margin-top:4px;"></div>
+      <div id="varMeta" style="font-size:13px;color:var(--muted);margin-top:4px;"></div>
+      <div id="varGallery" class="gstrip"></div>
+      <div id="varDesc" style="font-size:13px;color:#d6cbb8;margin-top:10px;line-height:1.45;"></div>
       <div id="varColorWrap" style="margin-top:14px;"></div>
       <div id="varSizeWrap" style="margin-top:14px;"></div>
-      <button class="btn" style="width:100%;margin-top:18px;padding:13px;font-size:15px;" onclick="confirmVariantAdd()">Add to Bag</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;">
+        <span style="font-size:13px;color:var(--muted);">Quantity</span>
+        <div class="qtybar">
+          <button class="qbtn" onclick="changePickerQty(-1)">−</button>
+          <span id="pickerQty" style="font-weight:700;min-width:18px;text-align:center;">1</span>
+          <button class="qbtn" onclick="changePickerQty(1)">+</button>
+        </div>
+      </div>
+      <button id="varAddBtn" class="btn" style="width:100%;margin-top:16px;padding:13px;font-size:15px;" onclick="confirmVariantAdd()">Add to Bag</button>
     </div>
   </div>
 
   <div id="cartModal" class="modal" onclick="if(event.target===this)closeCart()">
     <div class="sheet">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div style="font-size:18px;font-weight:800;color:#d4af37;">🛍️ Your Shopping Bag</div>
-        <button onclick="closeCart()" style="background:none;border:none;color:#b8ab96;font-size:20px;cursor:pointer;">✕</button>
+        <div style="font-size:18px;font-weight:800;color:var(--gold);">🛍️ Your Shopping Bag</div>
+        <button onclick="closeCart()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;">✕</button>
       </div>
       <div id="cartItemsWrap" style="margin-top:12px;"></div>
       <div id="addonUpsellWrap"></div>
@@ -751,39 +823,39 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
       <div id="couponMsg" style="font-size:12px;margin-top:4px;"></div>
 
       <div style="margin-top:12px;">
-        <label style="font-size:12px;color:#b8ab96;">Full Name *</label>
+        <label style="font-size:12px;color:var(--muted);">Full Name *</label>
         <input id="nameInput" placeholder="Enter your full name" />
       </div>
       <div class="grid2" style="margin-top:10px;">
         <div>
-          <label style="font-size:12px;color:#b8ab96;">WhatsApp Phone *</label>
+          <label style="font-size:12px;color:var(--muted);">WhatsApp Phone *</label>
           <input id="phoneInput" placeholder="91XXXXXXXXXX" />
         </div>
         <div>
-          <label style="font-size:12px;color:#b8ab96;">Email (for invoice)</label>
+          <label style="font-size:12px;color:var(--muted);">Email (for invoice)</label>
           <input id="emailInput" placeholder="you@example.com" />
         </div>
       </div>
       <div style="margin-top:10px;">
-        <label style="font-size:12px;color:#b8ab96;">Delivery Address *</label>
+        <label style="font-size:12px;color:var(--muted);">Delivery Address *</label>
         <input id="addressInput" placeholder="House/Flat No, Street, Area" />
       </div>
       <div class="grid2" style="margin-top:10px;">
         <div>
-          <label style="font-size:12px;color:#b8ab96;">City *</label>
+          <label style="font-size:12px;color:var(--muted);">City *</label>
           <input id="cityInput" placeholder="City" />
         </div>
         <div>
-          <label style="font-size:12px;color:#b8ab96;">Pincode *</label>
+          <label style="font-size:12px;color:var(--muted);">Pincode *</label>
           <input id="zipInput" placeholder="6-digit pincode" />
         </div>
       </div>
       <div style="margin-top:10px;">
-        <label style="font-size:12px;color:#b8ab96;">State</label>
+        <label style="font-size:12px;color:var(--muted);">State</label>
         <input id="stateInput" placeholder="State (e.g. Karnataka)" />
       </div>
 
-      <div id="totalsBreakdown" style="margin-top:12px;font-size:13px;color:#b8ab96;"></div>
+      <div id="totalsBreakdown" style="margin-top:12px;font-size:13px;color:var(--muted);"></div>
       <div id="payErr" style="color:#f87171;font-size:13px;margin-top:8px;"></div>
       <button id="sheetPayBtn" class="btn" style="width:100%;margin-top:12px;padding:14px;font-size:16px;" onclick="payNow()"></button>
     </div>
@@ -792,12 +864,12 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
   <div id="trackModal" class="modal" onclick="if(event.target===this)closeTrackModal()">
     <div class="sheet">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div style="font-size:18px;font-weight:800;color:#d4af37;">📦 Track Your Order</div>
-        <button onclick="closeTrackModal()" style="background:none;border:none;color:#b8ab96;font-size:20px;cursor:pointer;">✕</button>
+        <div style="font-size:18px;font-weight:800;color:var(--gold);">📦 Track Your Order</div>
+        <button onclick="closeTrackModal()" style="background:none;border:none;color:var(--muted);font-size:20px;cursor:pointer;">✕</button>
       </div>
       <div style="margin-top:12px;">
-        <label style="font-size:12px;color:#b8ab96;">WhatsApp Phone Number</label>
-        <input id="trackPhoneInput" placeholder="91XXXXXXXXXX" />
+        <label style="font-size:12px;color:var(--muted);">WhatsApp Phone Number or Order # (e.g. AVW-... / ORD-...)</label>
+        <input id="trackPhoneInput" placeholder="91XXXXXXXXXX or AVW-XXXXXX" />
       </div>
       <button class="btn" style="width:100%;margin-top:12px;padding:12px;" onclick="fetchTrackStatus()">Check Order Status</button>
       <div id="trackResult" style="margin-top:14px;font-size:14px;color:#e5dccb;"></div>
@@ -867,12 +939,12 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
       if (document.getElementById('cartModal').style.display === 'flex') renderCartSheet();
     }
 
-    function openVariantPicker(prodId){
+    function openVariantPicker(prodId, instantIfSimple){
       const item = DATA.items.find(x => x.id === prodId);
       if (!item) return;
       const colors = item.colors && item.colors.length ? item.colors : ['Default'];
       const sizes = item.sizes && item.sizes.length ? item.sizes : ['Free'];
-      if (colors.length <= 1 && sizes.length <= 1 && !item.is_combo) {
+      if (instantIfSimple && colors.length <= 1 && sizes.length <= 1 && !item.is_combo) {
         addLine(item, colors[0] === 'Default' ? '' : colors[0], sizes[0], '', '', 1);
         return;
       }
@@ -881,20 +953,32 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
         color: colors[0] === 'Default' ? '' : colors[0],
         size: sizes[0] || 'Free',
         mSize: (item.male_sizes && item.male_sizes[0]) || 'M',
-        fSize: (item.female_sizes && item.female_sizes[0]) || 'M'
+        fSize: (item.female_sizes && item.female_sizes[0]) || 'M',
+        qty: 1,
+        imgIdx: 0
       };
       renderVariantPicker();
       document.getElementById('variantModal').style.display = 'flex';
     }
     function closeVariantModal(){ document.getElementById('variantModal').style.display = 'none'; }
+    function changePickerQty(delta){
+      if (!activePicker) return;
+      activePicker.qty = Math.max(1, Math.min(20, activePicker.qty + delta));
+      renderVariantPicker();
+    }
     function renderVariantPicker(){
       if (!activePicker) return;
       const it = activePicker.item;
       document.getElementById('varTitle').textContent = it.name;
-      document.getElementById('varMeta').textContent = it.category_name + ' • ₹' + fmt(it.price);
+      document.getElementById('varMeta').textContent = it.category_name + ' • ₹' + fmt(it.price) + (it.mrp > it.price ? ' (MRP ₹' + fmt(it.mrp) + ')' : '');
+      const imgs = it.images && it.images.length ? it.images : (it.image ? [it.image] : []);
+      document.getElementById('varGallery').innerHTML = imgs.map((src, idx) =>
+        '<img src="' + escapeJsHtml(src) + '" class="gthumb ' + (activePicker.imgIdx === idx ? 'active' : '') + '" onclick="activePicker.imgIdx=' + idx + ';renderVariantPicker()" />'
+      ).join('');
+      document.getElementById('varDesc').textContent = it.description || '';
       const colors = it.colors && it.colors.length ? it.colors : [];
       document.getElementById('varColorWrap').innerHTML = colors.length
-        ? '<div style="font-size:12px;color:#b8ab96;">Select Color</div><div>' + colors.map(c =>
+        ? '<div style="font-size:12px;color:#b2a592;">Select Color</div><div>' + colors.map(c =>
             '<button class="pill ' + (activePicker.color === c ? 'active' : '') + '" onclick="pickColor(\\'' + escapeJsHtml(c).replace(/'/g, '') + '\\')">' + escapeJsHtml(c) + '</button>'
           ).join('') + '</div>'
         : '';
@@ -903,21 +987,23 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
         const ms = it.male_sizes && it.male_sizes.length ? it.male_sizes : ['S','M','L','XL','XXL'];
         const fs = it.female_sizes && it.female_sizes.length ? it.female_sizes : ['XS','S','M','L','XL'];
         document.getElementById('varSizeWrap').innerHTML =
-          '<div style="font-size:12px;color:#b8ab96;">Men\\'s Size</div><div>' + ms.map(s => '<button class="pill ' + (activePicker.mSize===s?'active':'') + '" onclick="activePicker.mSize=\\''+s+'\\';renderVariantPicker()">'+s+'</button>').join('') + '</div>' +
-          '<div style="font-size:12px;color:#b8ab96;margin-top:10px;">Women\\'s Size</div><div>' + fs.map(s => '<button class="pill ' + (activePicker.fSize===s?'active':'') + '" onclick="activePicker.fSize=\\''+s+'\\';renderVariantPicker()">'+s+'</button>').join('') + '</div>';
+          '<div style="font-size:12px;color:#b2a592;">Men\\'s Size</div><div>' + ms.map(s => '<button class="pill ' + (activePicker.mSize===s?'active':'') + '" onclick="activePicker.mSize=\\''+s+'\\';renderVariantPicker()">'+s+'</button>').join('') + '</div>' +
+          '<div style="font-size:12px;color:#b2a592;margin-top:10px;">Women\\'s Size</div><div>' + fs.map(s => '<button class="pill ' + (activePicker.fSize===s?'active':'') + '" onclick="activePicker.fSize=\\''+s+'\\';renderVariantPicker()">'+s+'</button>').join('') + '</div>';
       } else {
         const sizes = it.sizes && it.sizes.length ? it.sizes : ['Free'];
         document.getElementById('varSizeWrap').innerHTML =
-          '<div style="font-size:12px;color:#b8ab96;">Select Size</div><div>' + sizes.map(s =>
+          '<div style="font-size:12px;color:#b2a592;">Select Size</div><div>' + sizes.map(s =>
             '<button class="pill ' + (activePicker.size === s ? 'active' : '') + '" onclick="activePicker.size=\\'' + escapeJsHtml(s) + '\\';renderVariantPicker()">' + escapeJsHtml(s) + '</button>'
           ).join('') + '</div>';
       }
+      document.getElementById('pickerQty').textContent = String(activePicker.qty);
+      document.getElementById('varAddBtn').textContent = 'Add to Bag — ₹' + fmt(it.price * activePicker.qty);
     }
     function pickColor(c){ activePicker.color = c; renderVariantPicker(); }
     function confirmVariantAdd(){
       if (!activePicker) return;
       const it = activePicker.item;
-      addLine(it, activePicker.color, activePicker.size, it.is_combo ? activePicker.mSize : '', it.is_combo ? activePicker.fSize : '', 1);
+      addLine(it, activePicker.color, activePicker.size, it.is_combo ? activePicker.mSize : '', it.is_combo ? activePicker.fSize : '', activePicker.qty);
       closeVariantModal();
     }
 
@@ -943,22 +1029,39 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
     }
     function renderMenu(){
       const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-      const list = DATA.items.filter(it => {
+      const sortMode = document.getElementById('sortSelect').value || 'featured';
+      let list = DATA.items.filter(it => {
         if (activeCat === 'recs' && !it.isBestseller) return false;
         if (activeCat === 'new' && !it.isNewArrival) return false;
         if (activeCat === 'under599' && it.price > 599) return false;
         if (!['all','recs','new','under599'].includes(activeCat) && it.category_id !== activeCat) return false;
-        if (q && !it.name.toLowerCase().includes(q) && !(it.category_name||'').toLowerCase().includes(q)) return false;
+        if (q && !it.name.toLowerCase().includes(q) && !(it.category_name||'').toLowerCase().includes(q) && !(it.description||'').toLowerCase().includes(q)) return false;
         return true;
       });
+      if (sortMode === 'price_asc') list = list.slice().sort((a,b) => a.price - b.price);
+      else if (sortMode === 'price_desc') list = list.slice().sort((a,b) => b.price - a.price);
+      else if (sortMode === 'bestseller') list = list.slice().sort((a,b) => (b.isBestseller?1:0) - (a.isBestseller?1:0));
+
       document.getElementById('menuList').innerHTML = list.map(it => {
-        const img = it.image ? '<img class="thumb" src="' + escapeJsHtml(it.image) + '" loading="lazy" />' : '<div class="thumb">🛍️</div>';
-        const badge = it.isBestseller ? '⭐ ' : (it.isNewArrival ? '✨ ' : '');
-        const mrpHtml = it.mrp > it.price ? ' <span style="text-decoration:line-through;color:#786c5a;font-size:12px;font-weight:400;">₹' + fmt(it.mrp) + '</span>' : '';
-        const meta = [it.category_name, it.colors?.length ? it.colors.slice(0,3).join(', ') : '', it.sizes?.length ? it.sizes.join('/') : ''].filter(Boolean).join(' • ');
-        const btnLabel = (it.colors?.length > 1 || it.sizes?.length > 1 || it.is_combo) ? 'Select' : '+ Add';
-        return '<div class="card">' + img + '<div style="flex:1;min-width:0;"><div style="font-weight:700;font-size:15px;">' + badge + escapeJsHtml(it.name) + '</div><div style="font-size:12px;color:#b8ab96;margin-top:2px;">' + escapeJsHtml(meta) + '</div><div style="font-weight:800;color:#d4af37;margin-top:6px;">₹' + fmt(it.price) + mrpHtml + '</div></div><button class="btn" onclick="openVariantPicker(\\'' + it.id + '\\')">' + btnLabel + '</button></div>';
-      }).join('') || '<div style="padding:24px;text-align:center;color:#999;">No matching styles found.</div>';
+        const img = it.image ? '<img class="pimg" src="' + escapeJsHtml(it.image) + '" loading="lazy" alt="' + escapeJsHtml(it.name) + '" />' : '<div class="pimg" style="display:flex;align-items:center;justify-content:center;font-size:32px;">🛍️</div>';
+        const badge = it.isBestseller ? '<span class="pbadge">⭐ Bestseller</span>' : (it.isNewArrival ? '<span class="pbadge">✨ New</span>' : '');
+        const disc = it.discount_pct >= 5 ? '<span class="pdisc">' + Math.round(it.discount_pct) + '% OFF</span>' : '';
+        const mrpHtml = it.mrp > it.price ? '<span class="pmrp">₹' + fmt(it.mrp) + '</span>' : '';
+        const meta = [it.colors?.length ? it.colors.length + ' color' + (it.colors.length>1?'s':'') : '', it.sizes?.length ? it.sizes.join('/') : ''].filter(Boolean).join(' • ');
+        const btnLabel = (it.colors?.length > 1 || it.sizes?.length > 1 || it.is_combo) ? 'Select Size' : '+ Add';
+        return '<div class="pcard">' +
+          '<div class="pimg-wrap" onclick="openVariantPicker(\\'' + it.id + '\\', false)">' + img + badge + disc + '</div>' +
+          '<div class="pbody">' +
+            '<div><div class="pcat">' + escapeJsHtml(it.category_name) + '</div>' +
+            '<div class="pname" onclick="openVariantPicker(\\'' + it.id + '\\', false)">' + escapeJsHtml(it.name) + '</div>' +
+            (meta ? '<div style="font-size:11px;color:#b2a592;margin-top:3px;">' + escapeJsHtml(meta) + '</div>' : '') + '</div>' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:4px;">' +
+              '<div class="pprice">₹' + fmt(it.price) + mrpHtml + '</div>' +
+              '<button class="btn" onclick="openVariantPicker(\\'' + it.id + '\\', true)">' + btnLabel + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('') || '<div style="grid-column:1/-1;padding:32px;text-align:center;color:#999;">No matching styles found.</div>';
     }
     function openCart(){ renderCartSheet(); document.getElementById('cartModal').style.display = 'flex'; }
     function closeCart(){ document.getElementById('cartModal').style.display = 'none'; }
@@ -1108,12 +1211,14 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
     function openTrackModal(){ document.getElementById('trackModal').style.display = 'flex'; }
     function closeTrackModal(){ document.getElementById('trackModal').style.display = 'none'; }
     async function fetchTrackStatus(){
-      const phone = (document.getElementById('trackPhoneInput').value || '').trim();
+      const input = (document.getElementById('trackPhoneInput').value || '').trim();
       const box = document.getElementById('trackResult');
-      if (!phone){ box.textContent = 'Enter your WhatsApp number.'; return; }
+      if (!input){ box.textContent = 'Enter your WhatsApp number or Order #.'; return; }
       box.textContent = 'Checking order status...';
       try {
-        const res = await fetch('/api/abhayavastra/order/track?phone=' + encodeURIComponent(phone));
+        const isOrderNo = /^(avw|ord)-/i.test(input);
+        const q = isOrderNo ? ('order_number=' + encodeURIComponent(input.toUpperCase())) : ('phone=' + encodeURIComponent(input));
+        const res = await fetch('/api/abhayavastra/order/track?' + q);
         const d = await res.json();
         if (d.ok) {
           box.innerHTML = '<div style="background:#100d0a;border:1px solid #352c1e;border-radius:12px;padding:12px;">' +
@@ -1124,7 +1229,7 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
             (d.tracking_url ? '<div style="margin-top:8px;"><a href="' + escapeJsHtml(d.tracking_url) + '" style="color:#d4af37;font-weight:700;">Track Shipment →</a></div>' : '') +
             '</div>';
         } else {
-          box.textContent = d.message || d.error || 'No paid orders found.';
+          box.textContent = d.message || d.error || 'No orders found.';
         }
       } catch {
         box.textContent = 'Unable to fetch order status right now.';
@@ -1164,14 +1269,18 @@ export async function checkAbhayaCoupon(req, res) {
 export async function trackAbhayaOrder(req, res) {
   try {
     const phone = String(req.query.phone || '').trim();
-    if (!phone) {
-      return res.status(400).json({ ok: false, error: 'Phone number is required.' });
+    const orderNumber = String(req.query.order_number || '').trim().toUpperCase();
+    if (!phone && !orderNumber) {
+      return res.status(400).json({ ok: false, error: 'Phone number or order number is required.' });
     }
 
     if (abhayaCatalogService.getBridgeSecret()) {
       try {
+        const qp = orderNumber
+          ? `order_number=${encodeURIComponent(orderNumber)}`
+          : `phone=${encodeURIComponent(phone)}`;
         const response = await fetch(
-          `${abhayaCatalogService.getApiBase()}/whatsapp/orders/status?phone=${encodeURIComponent(phone)}`,
+          `${abhayaCatalogService.getApiBase()}/whatsapp/orders/status?${qp}`,
           {
             method: 'GET',
             headers: abhayaCatalogService.getBridgeHeaders(),
@@ -1193,11 +1302,14 @@ export async function trackAbhayaOrder(req, res) {
 
     const digits = normalizeStoredPhone(phone);
     const last10 = digits.length > 10 ? digits.slice(-10) : digits;
-    const localPaid = last10
-      ? await AbhayaVastraCheckoutSession.findOne({
-          status: 'paid',
-          customer_phone: new RegExp(`${last10}$`)
-        })
+    const localQuery = orderNumber
+      ? { status: 'paid', store_order_number: orderNumber }
+      : last10
+        ? { status: 'paid', customer_phone: new RegExp(`${last10}$`) }
+        : null;
+
+    const localPaid = localQuery
+      ? await AbhayaVastraCheckoutSession.findOne(localQuery)
           .sort({ paid_at: -1, created_at: -1 })
           .lean()
       : null;
@@ -1214,7 +1326,7 @@ export async function trackAbhayaOrder(req, res) {
 
     return res.json({
       ok: false,
-      message: 'No paid order found for this number.'
+      message: orderNumber ? `No order found for ${orderNumber}.` : 'No orders found for this number.'
     });
   } catch (error) {
     return res.status(500).json({ ok: false, error: error.message || 'Unable to check order status.' });

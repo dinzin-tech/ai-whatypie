@@ -532,12 +532,15 @@ class AutomationEngine {
             const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
             const isAvButton = String(eventData.interactive_id || '').startsWith('av:');
             const normalizedLowerMsg = String(message || '').trim().toLowerCase();
-            const isAvShortcut = [
-              'browse', 'categories', 'category', 'collection', 'collections',
-              'bestsellers', 'bestseller', 'best sellers', 'specials',
-              'new', 'new arrivals', 'latest', 'deals', 'offers', 'under 599', 'budget',
-              'track', 'track order', 'my order', 'status', 'order status', 'cancel'
-            ].includes(normalizedLowerMsg);
+            const isAvShortcut =
+              [
+                'browse', 'categories', 'category', 'collection', 'collections',
+                'bestsellers', 'bestseller', 'best sellers', 'specials',
+                'new', 'new arrivals', 'latest', 'deals', 'offers', 'under 599', 'budget',
+                'track', 'track order', 'my order', 'status', 'order status', 'cancel'
+              ].includes(normalizedLowerMsg) ||
+              /^track\s+[a-z0-9-]+$/i.test(normalizedLowerMsg) ||
+              /^(avw|ord)-[a-z0-9]{4,}$/i.test(normalizedLowerMsg);
             const hasActiveStep = !shouldExecute && !isAvButton && !isAvShortcut
               ? await abhayaBotService.hasPendingInputStep(userId, eventData.whatsappPhoneNumberId, senderNumber)
               : false;

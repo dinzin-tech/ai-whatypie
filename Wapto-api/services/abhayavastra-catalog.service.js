@@ -220,13 +220,14 @@ class AbhayaVastraCatalogService {
       const apiBase = this.getApiBase();
       const hasSecret = Boolean(this.getBridgeSecret());
 
-      const [catsSettled, prodsSettled, bestSettled, newSettled, cfgSettled, bridgeInfoSettled] =
+      const [catsSettled, prodsSettled, bestSettled, newSettled, cfgSettled, bannerSettled, bridgeInfoSettled] =
         await Promise.allSettled([
           this._fetchJson(`${apiBase}/categories`),
           this._fetchJson(`${apiBase}/products`),
           this._fetchJson(`${apiBase}/best-sellers`),
           this._fetchJson(`${apiBase}/new-arrivals`),
           this._fetchJson(`${apiBase}/config`),
+          this._fetchJson(`${apiBase}/banner`),
           hasSecret
             ? this._fetchJson(`${apiBase}/whatsapp/store-info`, this.getBridgeHeaders())
             : Promise.resolve(null)
@@ -256,6 +257,22 @@ class AbhayaVastraCatalogService {
       );
 
       const cfgVal = cfgSettled.status === 'fulfilled' ? cfgSettled.value : {};
+      const rawBanners =
+        bannerSettled.status === 'fulfilled' && Array.isArray(bannerSettled.value)
+          ? bannerSettled.value
+          : Array.isArray(bannerSettled.value?.data)
+            ? bannerSettled.value.data
+            : [];
+      const banners = rawBanners
+        .filter((b) => b && b.is_active !== false && (b.mobile_image_url || b.image_url))
+        .map((b) => ({
+          id: String(b.id || '1'),
+          title: String(b.title || '').replace(/\s+/g, ' ').trim(),
+          subtitle: String(b.subtitle || '').replace(/\s+/g, ' ').trim(),
+          button_text: String(b.button_text || '').trim(),
+          image_url: String(b.image_url || '').trim(),
+          mobile_image_url: String(b.mobile_image_url || '').trim()
+        }));
       const bridgeVal = bridgeInfoSettled.status === 'fulfilled' ? bridgeInfoSettled.value : null;
 
       const catIdByName = new Map();
@@ -356,6 +373,7 @@ class AbhayaVastraCatalogService {
         free_shipping_threshold: freeShippingThreshold,
         min_order_value: Number(bridgeVal?.min_order_value ?? cfgVal?.min_order_value ?? 0) || 0,
         payment_config: bridgeVal?.payment_config || null,
+        banners,
         categories,
         items
       };
@@ -372,9 +390,17 @@ class AbhayaVastraCatalogService {
   }
 
   async prewarmCatalogImages(snapshot) {
-    if (prewarmInFlight || !snapshot?.items?.length) return;
+    if (prewarmInFlight) return;
     prewarmInFlight = true;
     try {
+      const firstBanner = snapshot?.banners?.[0];
+      if (firstBanner) {
+        await this.resolveItemImageUrl({
+          id: `banner_${firstBanner.id}`,
+          image: firstBanner.mobile_image_url || firstBanner.image_url
+        }).catch(() => '');
+      }
+      if (!snapshot?.items?.length) return;
       const top = [
         ...snapshot.items.filter((i) => i.isBestseller || i.isNewArrival),
         ...snapshot.items
@@ -573,6 +599,26 @@ class AbhayaVastraCatalogService {
   }
 
   async buildWelcomeHeroPayload(snapshot) {
+    const banners = Array.isArray(snapshot?.banners) ? snapshot.banners : [];
+    for (const banner of banners) {
+      const rawUrl = banner.mobile_image_url || banner.image_url;
+      if (!rawUrl) continue;
+      const img = await this.resolveItemImageUrl({
+        id: `banner_${banner.id}`,
+        image: rawUrl
+      });
+      if (img) {
+        const captionParts = [];
+        if (banner.title) captionParts.push(`✨ *${banner.title}*`);
+        if (banner.subtitle) captionParts.push(`_${banner.subtitle}_`);
+        return {
+          hero_image: img,
+          hero_caption: captionParts.join('\n'),
+          is_banner: true
+        };
+      }
+    }
+
     const picks = this.getRecommendedItems(snapshot, 8);
     let heroImage = '';
     let heroCaption = '';
@@ -584,7 +630,7 @@ class AbhayaVastraCatalogService {
         break;
       }
     }
-    return { hero_image: heroImage, hero_caption: heroCaption };
+    return { hero_image: heroImage, hero_caption: heroCaption, is_banner: false };
   }
 
   async buildCategoryItemsPage(snapshot, categoryId, page = 0) {
@@ -873,17 +919,17 @@ class AbhayaVastraCatalogService {
   }
 
   getPublicBaseUrl() {
-    const rawBase = String(process.env.APP_URL || process.env.BACKEND_URL || '').trim().replace(/\/+$/, '');
+    const rawBase = String(
+      process.env.APP_URL || process.env.BACKEND_URL || process.env.API_URL || process.env.SERVER_ADDR || ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     const baseRoot = rawBase.endsWith('/api') ? rawBase.slice(0, -4) : rawBase;
     return /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(baseRoot) ? baseRoot : '';
   }
 
   getPublicOrderBaseUrl() {
-    const rawCustom = String(
-      process.env.ABHAYAVASTRA_PUBLIC_BASE_URL ||
-        process.env.FIVESTAR_ORDER_BASE_URL ||
-        ''
-    )
+    const rawCustom = String(process.env.ABHAYAVASTRA_PUBLIC_BASE_URL || '')
       .trim()
       .replace(/\/+$/, '');
     const customRoot = rawCustom.endsWith('/api') ? rawCustom.slice(0, -4) : rawCustom;

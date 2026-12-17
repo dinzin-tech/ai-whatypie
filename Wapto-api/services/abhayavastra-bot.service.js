@@ -210,10 +210,13 @@ class AbhayaVastraBotService {
     const text =
       `${banner}\n` +
       `🛍️ *Abhaya Vastra — Official Store*\n` +
-      `${shippingNote} • ${totalItems} Styles across ${totalCats} Collections\n` +
-      (hero.hero_caption ? `\n${hero.hero_caption}\n` : '\n') +
-      `\nTap *Shop Online* below to browse photos, pick your size & color, and pay securely.\n` +
-      `💬 _Reply *browse* to shop right in chat, *deals* for under ₹599, or *track* for order status._`;
+      (hero.hero_caption ? `${hero.hero_caption}\n\n` : '\n') +
+      `${shippingNote} • ${totalItems} Styles across ${totalCats} Collections\n\n` +
+      `Tap *Shop Online* below to explore our lookbook, pick your size & color, and pay securely.\n\n` +
+      `*Quick Replies:*\n` +
+      `• *browse* — Shop collections right in chat\n` +
+      `• *bestsellers* / *deals* — Curated & under ₹599 picks\n` +
+      `• *track* — Live order & shipment status`;
 
     const heroImg = hero.hero_image || '';
     const ctaUrlPayload = {
@@ -835,22 +838,36 @@ class AbhayaVastraBotService {
     };
   }
 
-  async sendOrderTracking(ctx) {
+  formatOrderStatusBadge(status, paymentStatus) {
+    const s = String(status || '').toLowerCase();
+    const p = String(paymentStatus || '').toLowerCase();
+    if (p && p !== 'completed' && p !== 'paid') {
+      return `⏳ Payment ${p.charAt(0).toUpperCase() + p.slice(1)}`;
+    }
+    if (s === 'delivered') return '✅ Delivered';
+    if (s === 'shipped') return '🚚 Shipped';
+    if (s === 'processing') return '⚙️ Processing & Packing';
+    if (s === 'cancelled') return '❌ Cancelled';
+    return `📦 ${status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Confirmed'}`;
+  }
+
+  async sendOrderTracking(ctx, explicitOrderNumber = '') {
     try {
       const apiBase = abhayaCatalogService.getApiBase();
       const hasSecret = Boolean(abhayaCatalogService.getBridgeSecret());
+      const cleanOrderNo = String(explicitOrderNumber || '').trim().toUpperCase();
       let remoteOrder = null;
 
       if (hasSecret) {
         try {
-          const response = await fetch(
-            `${apiBase}/whatsapp/orders/status?phone=${encodeURIComponent(ctx.customerPhone)}`,
-            {
-              method: 'GET',
-              headers: abhayaCatalogService.getBridgeHeaders(),
-              signal: AbortSignal.timeout(6500)
-            }
-          );
+          const queryParam = cleanOrderNo
+            ? `order_number=${encodeURIComponent(cleanOrderNo)}`
+            : `phone=${encodeURIComponent(ctx.customerPhone)}`;
+          const response = await fetch(`${apiBase}/whatsapp/orders/status?${queryParam}`, {
+            method: 'GET',
+            headers: abhayaCatalogService.getBridgeHeaders(),
+            signal: AbortSignal.timeout(6500)
+          });
           const data = await response.json().catch(() => ({}));
           if (response.ok && data?.ok) {
             remoteOrder = data;
@@ -861,50 +878,87 @@ class AbhayaVastraBotService {
       }
 
       if (remoteOrder) {
+        const badge = this.formatOrderStatusBadge(remoteOrder.status, remoteOrder.payment_status);
+        const itemsList = Array.isArray(remoteOrder.items) ? remoteOrder.items : [];
+        const itemsText = itemsList
+          .slice(0, 5)
+          .map((it, idx) => {
+            const attrs = [it.color, it.size].filter(Boolean).join(', ');
+            return `${idx + 1}. ${it.name}${attrs ? ` (${attrs})` : ''} × ${it.quantity || 1}`;
+          })
+          .join('\n');
         const awbLine = remoteOrder.shiprocket_awb_code
-          ? `*AWB / Courier:* ${remoteOrder.shiprocket_awb_code} (${remoteOrder.shiprocket_courier_name || 'Courier'})\n`
+          ? `• *Courier:* ${remoteOrder.shiprocket_courier_name || 'Partner'} (AWB: \`${remoteOrder.shiprocket_awb_code}\`)\n`
           : '';
+        const dateLine = remoteOrder.created_at
+          ? `• *Placed:* ${new Date(remoteOrder.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })}\n`
+          : '';
+        const recentOthers = Array.isArray(remoteOrder.recent_orders)
+          ? remoteOrder.recent_orders
+              .slice(1, 3)
+              .map((o) => `${o.order_number} (${o.status})`)
+              .join(', ')
+          : '';
+
         await this.sendMessage(ctx, {
           messageType: 'text',
           messageText:
             `📦 *Order Status — Abhaya Vastra*\n\n` +
-            `*Order #:* ${remoteOrder.order_number || '-'}\n` +
-            `*Status:* ${remoteOrder.status || 'Processing'}\n` +
-            `*Total:* ₹${formatInr(remoteOrder.total ?? 0)}\n` +
+            `• *Order #:* ${remoteOrder.order_number || '-'}\n` +
+            `• *Status:* ${badge}\n` +
+            `• *Total:* ₹${formatInr(remoteOrder.total ?? 0)}\n` +
+            dateLine +
             awbLine +
-            `*Track:* ${remoteOrder.tracking_url || abhayaCatalogService.getStoreUrl() + '/orders'}`
+            (itemsText ? `\n*Items:*\n${itemsText}\n` : '\n') +
+            `\n🔗 *Track Shipment:* ${remoteOrder.tracking_url || abhayaCatalogService.getStoreUrl() + '/orders'}` +
+            (recentOthers ? `\n\n_Previous orders: ${recentOthers}_` : '')
         });
         return;
       }
 
-      // Fallback to local paid WhatsApp checkout sessions for this phone
+      // Fallback to local WhatsApp checkout sessions for this phone or order number
       const digits = normalizeStoredPhone(ctx.customerPhone);
       const last10 = digits.length > 10 ? digits.slice(-10) : digits;
-      const localPaid = last10
-        ? await AbhayaVastraCheckoutSession.findOne({
-            status: 'paid',
-            customer_phone: new RegExp(`${last10}$`)
-          })
+      const localQuery = cleanOrderNo
+        ? { store_order_number: cleanOrderNo, status: 'paid' }
+        : last10
+          ? { status: 'paid', customer_phone: new RegExp(`${last10}$`) }
+          : null;
+
+      const localPaid = localQuery
+        ? await AbhayaVastraCheckoutSession.findOne(localQuery)
             .sort({ paid_at: -1, created_at: -1 })
             .lean()
         : null;
 
       if (localPaid) {
+        const itemsText = (localPaid.items || [])
+          .slice(0, 5)
+          .map((it, idx) => {
+            const attrs = [it.color, it.size].filter(Boolean).join(', ');
+            return `${idx + 1}. ${it.name}${attrs ? ` (${attrs})` : ''} × ${it.quantity || 1}`;
+          })
+          .join('\n');
         await this.sendMessage(ctx, {
           messageType: 'text',
           messageText:
             `📦 *Order Status — Abhaya Vastra*\n\n` +
-            `*Order #:* ${localPaid.store_order_number || localPaid.token.slice(0, 10).toUpperCase()}\n` +
-            `*Status:* Paid & Confirmed\n` +
-            `*Total:* ₹${formatInr(localPaid.total)}\n` +
-            `*Track:* ${localPaid.store_tracking_url || abhayaCatalogService.getStoreUrl() + '/orders'}`
+            `• *Order #:* ${localPaid.store_order_number || localPaid.token.slice(0, 10).toUpperCase()}\n` +
+            `• *Status:* ✅ Paid & Confirmed\n` +
+            `• *Total:* ₹${formatInr(localPaid.total)}\n` +
+            (itemsText ? `\n*Items:*\n${itemsText}\n` : '\n') +
+            `\n🔗 *Track Order:* ${localPaid.store_tracking_url || abhayaCatalogService.getStoreUrl() + '/orders'}`
         });
         return;
       }
 
+      const emptyMsg = cleanOrderNo
+        ? `ℹ️ No order found matching *${cleanOrderNo}*.\n\nPlease verify your Order # (e.g. \`track AVW-XXXX\`), or reply *shop* to browse our collection.`
+        : `ℹ️ No orders found for *+${digits || ctx.customerPhone}* yet.\n\nIf you ordered on abhayavastra.store with a different number, reply \`track ORD-XXXX\` with your Order #, or reply *shop* to start shopping!`;
+
       await this.sendMessage(ctx, {
         messageType: 'text',
-        messageText: `ℹ️ No paid orders found for this WhatsApp number yet.\n\nReply *shop* or *browse* anytime to explore Abhaya Vastra!`
+        messageText: emptyMsg
       });
     } catch (err) {
       console.warn('[AbhayaBot] Order tracking failed:', err.message);
@@ -1170,6 +1224,11 @@ class AbhayaVastraBotService {
         }
         if (['track', 'track order', 'my order', 'status', 'order status'].includes(lowerText)) {
           await this.sendOrderTracking(ctx);
+          return { success: true, output: inputData };
+        }
+        const trackOrderMatch = rawText.match(/^track\s+([a-z0-9-]+)$/i) || rawText.match(/^((?:avw|ord)-[a-z0-9]{4,})$/i);
+        if (trackOrderMatch) {
+          await this.sendOrderTracking(ctx, trackOrderMatch[1]);
           return { success: true, output: inputData };
         }
       }

@@ -170,6 +170,21 @@ function mockStoreFetch(submitSpy = null) {
         { status: 200 }
       );
     }
+    if (u.endsWith('/banner')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 8,
+            title: 'Timeless Styles. Everyday Confidence.',
+            subtitle: 'Gender-neutral essentials and refined separates.',
+            is_active: true,
+            image_url: 'https://storage.googleapis.com/demo/hero-banner.webp',
+            mobile_image_url: null
+          }
+        ]),
+        { status: 200 }
+      );
+    }
     if (u.endsWith('/whatsapp/store-info')) {
       return new Response(
         JSON.stringify({
@@ -393,15 +408,27 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
       contactId: 'c_av_1'
     });
 
-  // 1. Greeting -> Welcome cta_url
+  // Even if FIVESTAR_ORDER_BASE_URL is set on server, Abhaya Vastra MUST ignore it
+  const prevFsBase = process.env.FIVESTAR_ORDER_BASE_URL;
+  process.env.FIVESTAR_ORDER_BASE_URL = 'https://fivestarnelamangala.in';
+  t.after(() => {
+    if (prevFsBase === undefined) delete process.env.FIVESTAR_ORDER_BASE_URL;
+    else process.env.FIVESTAR_ORDER_BASE_URL = prevFsBase;
+  });
+
+  // 1. Greeting -> Welcome cta_url uses Abhaya Vastra URL (not Five Star) and Banner image (not T-shirt)
   await sendTurn('Hi');
-  assert.strictEqual(sentMessages.at(-1).interactiveType, 'cta_url');
-  assert.strictEqual(sentMessages.at(-1).buttonParams.display_text, 'Shop Online 🛍️');
-  assert.ok(sentMessages.at(-1).buttonParams.url.includes('/api/abhayavastra/m/'));
+  const welcomeMsg = sentMessages.at(-1);
+  assert.strictEqual(welcomeMsg.interactiveType, 'cta_url');
+  assert.strictEqual(welcomeMsg.buttonParams.display_text, 'Shop Online 🛍️');
+  assert.ok(welcomeMsg.buttonParams.url.startsWith('https://api.whatypie.example.com/api/abhayavastra/m/'));
+  assert.ok(!welcomeMsg.buttonParams.url.includes('fivestar'));
+  assert.ok(welcomeMsg.mediaUrl.includes('pbanner_8_'), `Expected banner image, got ${welcomeMsg.mediaUrl}`);
+  assert.ok(welcomeMsg.messageText.includes('Timeless Styles. Everyday Confidence.'));
 
-  const shortCode = sentMessages.at(-1).buttonParams.url.split('/api/abhayavastra/m/')[1];
+  const shortCode = welcomeMsg.buttonParams.url.split('/api/abhayavastra/m/')[1];
 
-  // 2. Visual shop renders by short code
+  // 2. Visual shop renders by short code with hero banner & optimized product grid
   let shopHtml = '';
   await renderAbhayaShopByCode(
     { params: { code: shortCode }, query: {} },
@@ -409,6 +436,7 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
   );
   assert.ok(shopHtml.includes('Elephant artwork Tshirt'));
   assert.ok(shopHtml.includes('ABHAYA VASTRA'));
+  assert.ok(shopHtml.includes('Timeless Styles. Everyday Confidence.'));
 
   // 3. In-chat browse -> collections list
   await sendTurn('browse');
@@ -488,8 +516,12 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
   assert.strictEqual(submitSpy[0].customer_email, 'aarav@example.com');
   assert.strictEqual(submitSpy[0].items.length, 2);
 
-  // 11. Track command
+  // 11. Track command (both plain "track" and "track AVW-77778888")
   await sendTurn('track');
   assert.ok(sentMessages.at(-1).messageText.includes('AVW-77778888'));
   assert.ok(sentMessages.at(-1).messageText.includes('AWB123456'));
+  assert.ok(sentMessages.at(-1).messageText.includes('Shipped'));
+
+  await sendTurn('track AVW-77778888');
+  assert.ok(sentMessages.at(-1).messageText.includes('AVW-77778888'));
 });
