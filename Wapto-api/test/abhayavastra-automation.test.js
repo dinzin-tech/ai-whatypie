@@ -17,6 +17,7 @@ const {
   renderAbhayaCheckoutPage,
   initAbhayaCheckoutPayment,
   completeAbhayaCheckoutPayment,
+  getAbhayaCheckoutStatus,
   renderAbhayaShopPage,
   renderAbhayaShopByCode,
   getAbhayaSessionInfo,
@@ -194,6 +195,18 @@ function mockStoreFetch(submitSpy = null) {
           free_shipping_threshold: null,
           min_order_value: 299,
           payment_config: { razorpay_enabled: true, razorpay_key_id: 'rzp_test_store_key' }
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/whatsapp/razorpay/verify-order')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          paid: true,
+          status: 'captured',
+          razorpay_payment_id: 'pay_recovered_gpay_101',
+          razorpay_order_id: 'order_gpay_101'
         }),
         { status: 200 }
       );
@@ -430,6 +443,9 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
   assert.ok(!welcomeMsg.buttonParams.url.includes('fivestar'));
   assert.ok(welcomeMsg.mediaUrl.includes('pbanner_8_'), `Expected banner image, got ${welcomeMsg.mediaUrl}`);
   assert.ok(welcomeMsg.messageText.includes('Timeless Styles. Everyday Confidence.'));
+  assert.ok(welcomeMsg.messageText.includes('Up to 30% OFF'), 'Welcome should highlight Up to 30% OFF');
+  assert.ok(!/gender[\s-]*neutral/i.test(welcomeMsg.messageText), 'Welcome should not say gender-neutral');
+  assert.ok(!/free\s+(pan-india\s+)?shipping/i.test(welcomeMsg.messageText), 'Welcome should not promise free shipping');
 
   const shortCode = welcomeMsg.buttonParams.url.split('/wa-shop/')[1];
 
@@ -550,4 +566,88 @@ test('Abhaya Vastra WhatsApp concierge full journey: welcome -> browse -> color/
 
   await sendTurn('track AVW-77778888');
   assert.ok(sentMessages.at(-1).messageText.includes('AVW-77778888'));
+});
+
+test('getAbhayaCheckoutStatus recovers paid Razorpay GPay order and sends WhatsApp confirmation receipt via business_api', async (t) => {
+  const submitSpy = [];
+  const sentMessages = [];
+  const restores = [mockStoreFetch(submitSpy)];
+
+  t.after(() => {
+    restores.reverse().forEach((fn) => fn());
+    abhayaCatalogService.clearCache();
+  });
+
+  const phoneDoc = {
+    _id: '507f1f77bcf86cd799439611',
+    user_id: '507f1f77bcf86cd799439612',
+    phone_number_id: '1278474762008845',
+    display_phone_number: '+91 82170 13567',
+    waba_id: { _id: 'waba_av', provider: 'business_api', access_token: 'tok_av_live' }
+  };
+
+  const sessionDoc = {
+    token: 'tok_gpay_recover_1',
+    user_id: '507f1f77bcf86cd799439612',
+    whatsapp_phone_id: '507f1f77bcf86cd799439611',
+    customer_phone: '9876543210',
+    customer_name: 'Riya Sharma',
+    customer_email: 'riya@example.com',
+    address: '45 Indiranagar',
+    city: 'Bangalore',
+    state: 'Karnataka',
+    zip: '560038',
+    items: [
+      {
+        product_id: '85',
+        name: 'Elephant artwork Tshirt',
+        price: 599.2,
+        quantity: 1,
+        color: 'White',
+        size: 'M'
+      }
+    ],
+    subtotal: 599.2,
+    discount: 0,
+    shipping_charge: 0,
+    total: 599.2,
+    status: 'pending_payment',
+    razorpay_order_id: 'order_gpay_101',
+    whatsapp_receipt_sent: false,
+    async save() {
+      return this;
+    }
+  };
+
+  restores.push(stubMethod(AbhayaVastraCheckoutSession, 'findOne', () => makeQueryMock(sessionDoc)));
+  restores.push(stubMethod(PaymentGatewayConfig, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findById', () => makeQueryMock(phoneDoc)));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findOne', () => makeQueryMock(phoneDoc)));
+  restores.push(
+    stubMethod(unifiedWhatsAppService, 'sendMessage', async (_uid, payload) => {
+      sentMessages.push(payload);
+      return { success: true, messageId: 'msg_wa_101' };
+    })
+  );
+
+  let statusJson = null;
+  await getAbhayaCheckoutStatus(
+    { params: { token: 'tok_gpay_recover_1' } },
+    { json: (d) => { statusJson = d; }, status: () => ({ json: (d) => { statusJson = d; } }) }
+  );
+
+  assert.strictEqual(statusJson.ok, true);
+  assert.strictEqual(statusJson.status, 'paid');
+  assert.strictEqual(statusJson.recovered, true);
+  assert.strictEqual(statusJson.order_number, 'AVW-77778888');
+  assert.strictEqual(statusJson.whatsapp_receipt_sent, true);
+  assert.strictEqual(submitSpy.length, 1);
+  assert.strictEqual(submitSpy[0].razorpay_payment_id, 'pay_recovered_gpay_101');
+
+  assert.strictEqual(sentMessages.length, 1);
+  assert.strictEqual(sentMessages[0].providerType, 'business_api');
+  assert.strictEqual(sentMessages[0].recipientNumber, '919876543210');
+  assert.strictEqual(sentMessages[0].whatsappPhoneNumber._id, phoneDoc._id);
+  assert.ok(sentMessages[0].messageText.includes('AVW-77778888'));
+  assert.ok(sentMessages[0].messageText.includes('Payment Successful & Order Confirmed'));
 });

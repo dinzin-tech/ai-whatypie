@@ -3,6 +3,8 @@ import {
   renderAbhayaCheckoutPage,
   initAbhayaCheckoutPayment,
   completeAbhayaCheckoutPayment,
+  getAbhayaCheckoutStatus,
+  razorpayCallbackRedirect,
   renderAbhayaShopPage,
   renderAbhayaShopByCode,
   checkAbhayaCoupon,
@@ -27,6 +29,9 @@ router.get('/session-info/:code', getAbhayaSessionInfo);
 router.get('/checkout/:token', renderAbhayaCheckoutPage);
 router.post('/checkout/:token/init-payment', initAbhayaCheckoutPayment);
 router.post('/checkout/:token/complete', completeAbhayaCheckoutPayment);
+router.get('/checkout/:token/status', getAbhayaCheckoutStatus);
+router.post('/checkout/:token/callback', razorpayCallbackRedirect);
+router.get('/checkout/:token/callback', razorpayCallbackRedirect);
 
 router.get('/m/:code', renderAbhayaShopByCode);
 router.get('/shop', renderAbhayaShopPage);

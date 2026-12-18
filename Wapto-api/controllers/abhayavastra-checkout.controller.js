@@ -12,6 +12,362 @@ import { normalizeStoredPhone } from '../utils/phone-normalization.js';
 
 const ABHAYA_TARGET_PHONE_NUMBER_ID = '1278474762008845';
 const inFlightTokens = new Set();
+const scheduledVerifyTokens = new Set();
+
+function normalizeRecipientPhone(rawPhone) {
+  let digits = normalizeStoredPhone(rawPhone);
+  if (!digits) return '';
+  if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    digits = `91${digits}`;
+  }
+  return digits;
+}
+
+async function resolveAbhayaPhoneDoc(session) {
+  try {
+    if (session?.whatsapp_phone_id) {
+      const byId = await WhatsappPhoneNumber.findById(session.whatsapp_phone_id)
+        .populate('waba_id')
+        .lean();
+      if (byId) return byId;
+    }
+    return await WhatsappPhoneNumber.findOne({
+      phone_number_id: ABHAYA_TARGET_PHONE_NUMBER_ID,
+      deleted_at: null
+    })
+      .populate('waba_id')
+      .lean();
+  } catch {
+    return null;
+  }
+}
+
+async function sendAbhayaWhatsAppReceipt(session, orderNumber, trackingUrl) {
+  if (!session) return { sent: false, error: 'Missing checkout session' };
+  if (session.whatsapp_receipt_sent) {
+    return { sent: true, already_sent: true };
+  }
+
+  const recipientNumber = normalizeRecipientPhone(session.customer_phone);
+  if (!recipientNumber) {
+    return { sent: false, error: 'Missing customer phone number' };
+  }
+
+  const phoneDoc = await resolveAbhayaPhoneDoc(session);
+  const userId = String(session.user_id || phoneDoc?.user_id || '').trim();
+  const whatsappPhoneNumberId = phoneDoc?._id
+    ? String(phoneDoc._id)
+    : session.whatsapp_phone_id
+      ? String(session.whatsapp_phone_id)
+      : '';
+
+  if (!userId || !whatsappPhoneNumberId) {
+    console.warn('[AbhayaCheckout] Cannot send WhatsApp confirmation: missing userId or whatsappPhoneNumberId', {
+      token: session.token,
+      userId,
+      whatsappPhoneNumberId
+    });
+    return { sent: false, error: 'Missing WhatsApp phone configuration' };
+  }
+
+  const { cart_summary } = abhayaCatalogService.formatCartSummary(session.items);
+  const receiptText =
+    `✅ *Payment Successful & Order Confirmed!*\n\n` +
+    `*Order #:* ${orderNumber}\n` +
+    `*Paid Amount:* ₹${formatInr(session.total)}\n` +
+    `*Deliver To:* ${session.customer_name}, ${session.address}, ${session.city} - ${session.zip}\n\n` +
+    `*Items Ordered:*\n${cart_summary}\n\n` +
+    `*Track Order:* ${trackingUrl}\n` +
+    `Thank you for shopping with *Abhaya Vastra*! 🛍️`;
+
+  try {
+    const sendResult = await unifiedWhatsAppService.sendMessage(userId, {
+      providerType: 'business_api',
+      recipientNumber,
+      whatsappPhoneNumberId,
+      ...(phoneDoc ? { whatsappPhoneNumber: phoneDoc } : {}),
+      messageText: receiptText,
+      messageType: 'text'
+    });
+
+    if (sendResult && sendResult.success === false) {
+      console.warn('[AbhayaCheckout] WhatsApp confirmation send returned failure:', sendResult.error || sendResult);
+      return { sent: false, error: sendResult.error || 'WhatsApp send failed' };
+    }
+
+    session.whatsapp_receipt_sent = true;
+    session.whatsapp_receipt_sent_at = new Date();
+    if (typeof session.save === 'function') {
+      await session.save();
+    }
+    return { sent: true, messageId: sendResult?.messageId || null };
+  } catch (err) {
+    console.error('[AbhayaCheckout] Failed to send WhatsApp confirmation:', err.message);
+    return { sent: false, error: err.message };
+  }
+}
+
+async function verifySessionPaymentFromServer(session) {
+  if (!session?.razorpay_order_id) {
+    return { paid: false };
+  }
+
+  try {
+    const rzpConfig = await getRazorpayConfigForSession(session, null);
+    if (rzpConfig.keyId && rzpConfig.keySecret) {
+      const rz = new Razorpay({ key_id: rzpConfig.keyId, key_secret: rzpConfig.keySecret });
+      const paymentsResp = await rz.orders.fetchPayments(session.razorpay_order_id);
+      const payments = Array.isArray(paymentsResp?.items) ? paymentsResp.items : [];
+      const captured = payments.find((p) => String(p?.status || '').toLowerCase() === 'captured');
+      if (captured?.id) {
+        return {
+          paid: true,
+          paymentId: String(captured.id),
+          razorpayOrderId: String(session.razorpay_order_id),
+          verifiedByServer: true
+        };
+      }
+      const authorized = payments.find((p) => String(p?.status || '').toLowerCase() === 'authorized');
+      if (authorized?.id) {
+        try {
+          await rz.payments.capture(authorized.id, authorized.amount, authorized.currency || 'INR');
+        } catch (capErr) {
+          console.warn('[AbhayaCheckout] Razorpay capture check warning:', capErr.message);
+        }
+        return {
+          paid: true,
+          paymentId: String(authorized.id),
+          razorpayOrderId: String(session.razorpay_order_id),
+          verifiedByServer: true
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[AbhayaCheckout] Direct Razorpay verify warning:', err.message);
+  }
+
+  if (abhayaCatalogService.getBridgeSecret()) {
+    try {
+      const verifyRes = await fetch(`${abhayaCatalogService.getApiBase()}/whatsapp/razorpay/verify-order`, {
+        method: 'POST',
+        headers: abhayaCatalogService.getBridgeHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ razorpay_order_id: session.razorpay_order_id }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const vData = await verifyRes.json().catch(() => ({}));
+      const pid = String(vData?.razorpay_payment_id || vData?.payment_id || '').trim();
+      if (verifyRes.ok && vData?.paid && pid) {
+        return {
+          paid: true,
+          paymentId: pid,
+          razorpayOrderId: String(vData?.razorpay_order_id || session.razorpay_order_id),
+          verifiedByServer: true
+        };
+      }
+    } catch (err) {
+      console.warn('[AbhayaCheckout] Bridge verify-order warning:', err.message);
+    }
+  }
+
+  return { paid: false };
+}
+
+async function finalizeAbhayaPaidSession(
+  session,
+  { paymentId = '', razorpayOrderId = '', razorpaySignature = '', verifiedByServer = false } = {}
+) {
+  const token = String(session?.token || '').trim();
+  if (!session) {
+    return { ok: false, status: 404, error: 'Checkout session not found or expired.' };
+  }
+
+  if (session.status === 'paid') {
+    const existingTracking = resolveTrackingHref(session.store_tracking_url, session.store_order_number);
+    if (!session.whatsapp_receipt_sent) {
+      await sendAbhayaWhatsAppReceipt(session, session.store_order_number, existingTracking);
+    }
+    const whatsappUrl = await resolveWhatsAppChatUrl(session);
+    return {
+      ok: true,
+      already_paid: true,
+      order_number: session.store_order_number,
+      tracking_url: existingTracking,
+      whatsapp_url: whatsappUrl,
+      whatsapp_receipt_sent: Boolean(session.whatsapp_receipt_sent)
+    };
+  }
+
+  const cleanPaymentId = String(paymentId || '').trim();
+  const cleanOrderId = String(razorpayOrderId || session.razorpay_order_id || '').trim();
+  const cleanSignature = String(razorpaySignature || '').trim();
+
+  if (!cleanPaymentId) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Payment verification failed: missing Razorpay payment ID. No order was created.'
+    };
+  }
+
+  if (!verifiedByServer && session.razorpay_order_id && session.user_id) {
+    const gw = await PaymentGatewayConfig.findOne({
+      user_id: session.user_id,
+      gateway: 'razorpay',
+      is_active: true,
+      deleted_at: null
+    }).lean();
+    const secret = String(gw?.credentials?.key_secret || '').trim();
+    if (secret) {
+      const expectedSig = crypto
+        .createHmac('sha256', secret)
+        .update(`${session.razorpay_order_id}|${cleanPaymentId}`)
+        .digest('hex');
+      const sigBuf = Buffer.from(cleanSignature);
+      const expBuf = Buffer.from(expectedSig);
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Invalid Razorpay signature. Order was not submitted.'
+        };
+      }
+    }
+  }
+
+  let orderNumber = `AVW-${token.slice(0, 8).toUpperCase()}`;
+  let storeOrderId = '';
+  let trackingUrl = resolveTrackingHref('', orderNumber);
+  let storeData = null;
+
+  if (abhayaCatalogService.getBridgeSecret()) {
+    const storePayload = {
+      customer_name: session.customer_name,
+      customer_phone: session.customer_phone,
+      customer_email: session.customer_email || '',
+      address: session.address,
+      city: session.city,
+      state: session.state || '',
+      zip: session.zip,
+      items: (session.items || []).map((item) => ({
+        id: item.product_id || item.id,
+        product_id: item.product_id || item.id,
+        name: item.name,
+        price: Number(item.price) || 0,
+        quantity: Number(item.quantity) || 1,
+        size: item.size || '',
+        color: item.color || '',
+        is_combo: Boolean(item.is_combo),
+        combo_type: item.combo_type || '',
+        male_size: item.male_size || '',
+        female_size: item.female_size || '',
+        image: item.image_url || ''
+      })),
+      subtotal: Number(session.subtotal) || 0,
+      discount: Number(session.discount) || 0,
+      shipping_charge: Number(session.shipping_charge) || 0,
+      total: Number(session.total) || 0,
+      coupon_code: session.coupon_code || null,
+      razorpay_payment_id: cleanPaymentId,
+      razorpay_order_id: cleanOrderId,
+      razorpay_signature: cleanSignature
+    };
+
+    const storeRes = await fetch(`${abhayaCatalogService.getApiBase()}/whatsapp/checkout/submit-order`, {
+      method: 'POST',
+      headers: abhayaCatalogService.getBridgeHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(storePayload),
+      signal: AbortSignal.timeout(45000)
+    });
+
+    storeData = await storeRes.json().catch(() => ({}));
+    if (!storeRes.ok || !storeData?.ok) {
+      return {
+        ok: false,
+        status: storeRes.status === 400 ? 400 : 502,
+        error:
+          storeData?.error ||
+          'Store order confirmation failed after payment. Please contact Abhaya Vastra support with your Razorpay payment ID.'
+      };
+    }
+
+    orderNumber = String(storeData.order_number || orderNumber);
+    storeOrderId = String(storeData.order_id || '');
+    trackingUrl = resolveTrackingHref(storeData.tracking_url, orderNumber);
+  }
+
+  session.status = 'paid';
+  session.razorpay_payment_id = cleanPaymentId;
+  session.razorpay_order_id = cleanOrderId;
+  session.razorpay_signature = cleanSignature;
+  session.store_order_id = storeOrderId;
+  session.store_order_number = orderNumber;
+  session.store_tracking_url = trackingUrl;
+  session.store_response = storeData;
+  session.paid_at = new Date();
+  if (typeof session.save === 'function') {
+    await session.save();
+  }
+
+  const waResult = await sendAbhayaWhatsAppReceipt(session, orderNumber, trackingUrl);
+  const whatsappUrl = await resolveWhatsAppChatUrl(session);
+
+  return {
+    ok: true,
+    order_number: orderNumber,
+    tracking_url: trackingUrl,
+    whatsapp_url: whatsappUrl,
+    whatsapp_receipt_sent: Boolean(session.whatsapp_receipt_sent || waResult?.sent)
+  };
+}
+
+function scheduleBackgroundPaymentVerification(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken || scheduledVerifyTokens.has(cleanToken)) return;
+  scheduledVerifyTokens.add(cleanToken);
+
+  const delays = [20000, 45000, 90000];
+  let idx = 0;
+
+  const runCheck = async () => {
+    try {
+      const session = await AbhayaVastraCheckoutSession.findOne({ token: cleanToken });
+      if (!session || session.status === 'paid' || session.status === 'failed' || session.status === 'expired') {
+        scheduledVerifyTokens.delete(cleanToken);
+        return;
+      }
+
+      if (!inFlightTokens.has(cleanToken) && session.razorpay_order_id) {
+        const verified = await verifySessionPaymentFromServer(session);
+        if (verified.paid) {
+          inFlightTokens.add(cleanToken);
+          try {
+            const freshSession = await AbhayaVastraCheckoutSession.findOne({ token: cleanToken });
+            if (freshSession && freshSession.status !== 'paid') {
+              await finalizeAbhayaPaidSession(freshSession, verified);
+            }
+          } finally {
+            inFlightTokens.delete(cleanToken);
+          }
+          scheduledVerifyTokens.delete(cleanToken);
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[AbhayaCheckout] Background verify warning:', err.message);
+    }
+
+    idx += 1;
+    if (idx < delays.length) {
+      const nextTimer = setTimeout(runCheck, delays[idx]);
+      if (typeof nextTimer.unref === 'function') nextTimer.unref();
+    } else {
+      scheduledVerifyTokens.delete(cleanToken);
+    }
+  };
+
+  const firstTimer = setTimeout(runCheck, delays[0]);
+  if (typeof firstTimer.unref === 'function') firstTimer.unref();
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -299,7 +655,7 @@ export async function renderAbhayaCheckoutPage(req, res) {
     <div style="margin-top:14px;font-size:13px;color:#6C5A55;line-height:1.7;">
       <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>₹${escapeHtml(formatInr(session.subtotal))}</span></div>
       ${Number(session.discount) > 0 ? `<div style="display:flex;justify-content:space-between;color:#166534;"><span>Discount${session.coupon_code ? ` (${escapeHtml(session.coupon_code)})` : ''}</span><span>-₹${escapeHtml(formatInr(session.discount))}</span></div>` : ''}
-      <div style="display:flex;justify-content:space-between;"><span>Shipping</span><span>${Number(session.shipping_charge) > 0 ? `₹${escapeHtml(formatInr(session.shipping_charge))}` : 'FREE'}</span></div>
+      ${Number(session.shipping_charge) > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Shipping</span><span>₹${escapeHtml(formatInr(session.shipping_charge))}</span></div>` : ''}
     </div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:12px;border-top:1px dashed #D1C3AC;">
@@ -439,6 +795,7 @@ export async function initAbhayaCheckoutPayment(req, res) {
     if (!prepared.ok) {
       return res.status(prepared.status).json({ ok: false, error: prepared.error });
     }
+    scheduleBackgroundPaymentVerification(token);
     return res.json(prepared.payload);
   } catch (error) {
     console.error('[AbhayaCheckout] init-payment error:', error);
@@ -459,160 +816,132 @@ export async function completeAbhayaCheckoutPayment(req, res) {
   inFlightTokens.add(token);
   try {
     const session = await AbhayaVastraCheckoutSession.findOne({ token });
-    if (!session) {
-      return res.status(404).json({ ok: false, error: 'Checkout session not found or expired.' });
-    }
-    if (session.status === 'paid') {
-      return res.json({
-        ok: true,
-        already_paid: true,
-        order_number: session.store_order_number,
-        tracking_url: resolveTrackingHref(session.store_tracking_url, session.store_order_number)
-      });
-    }
-
-    const paymentId = String(req.body?.razorpay_payment_id || '').trim();
-    const razorpayOrderId = String(req.body?.razorpay_order_id || session.razorpay_order_id || '').trim();
-    const razorpaySignature = String(req.body?.razorpay_signature || '').trim();
-
-    if (!paymentId) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Payment verification failed: missing Razorpay payment ID. No order was created.'
-      });
-    }
-
-    if (session.razorpay_order_id && session.user_id) {
-      const gw = await PaymentGatewayConfig.findOne({
-        user_id: session.user_id,
-        gateway: 'razorpay',
-        is_active: true,
-        deleted_at: null
-      }).lean();
-      const secret = String(gw?.credentials?.key_secret || '').trim();
-      if (secret) {
-        const expectedSig = crypto
-          .createHmac('sha256', secret)
-          .update(`${session.razorpay_order_id}|${paymentId}`)
-          .digest('hex');
-        const sigBuf = Buffer.from(razorpaySignature);
-        const expBuf = Buffer.from(expectedSig);
-        if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-          return res.status(400).json({
-            ok: false,
-            error: 'Invalid Razorpay signature. Order was not submitted.'
-          });
-        }
-      }
-    }
-
-    let orderNumber = `AVW-${token.slice(0, 8).toUpperCase()}`;
-    let storeOrderId = '';
-    let trackingUrl = resolveTrackingHref('', orderNumber);
-    let storeData = null;
-
-    if (abhayaCatalogService.getBridgeSecret()) {
-      const storePayload = {
-        customer_name: session.customer_name,
-        customer_phone: session.customer_phone,
-        customer_email: session.customer_email || '',
-        address: session.address,
-        city: session.city,
-        state: session.state || '',
-        zip: session.zip,
-        items: (session.items || []).map((item) => ({
-          id: item.product_id || item.id,
-          product_id: item.product_id || item.id,
-          name: item.name,
-          price: Number(item.price) || 0,
-          quantity: Number(item.quantity) || 1,
-          size: item.size || '',
-          color: item.color || '',
-          is_combo: Boolean(item.is_combo),
-          combo_type: item.combo_type || '',
-          male_size: item.male_size || '',
-          female_size: item.female_size || '',
-          image: item.image_url || ''
-        })),
-        subtotal: Number(session.subtotal) || 0,
-        discount: Number(session.discount) || 0,
-        shipping_charge: Number(session.shipping_charge) || 0,
-        total: Number(session.total) || 0,
-        coupon_code: session.coupon_code || null,
-        razorpay_payment_id: paymentId,
-        razorpay_order_id: razorpayOrderId,
-        razorpay_signature: razorpaySignature
-      };
-
-      const storeRes = await fetch(`${abhayaCatalogService.getApiBase()}/whatsapp/checkout/submit-order`, {
-        method: 'POST',
-        headers: abhayaCatalogService.getBridgeHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(storePayload),
-        signal: AbortSignal.timeout(15000)
-      });
-
-      storeData = await storeRes.json().catch(() => ({}));
-      if (!storeRes.ok || !storeData?.ok) {
-        return res.status(storeRes.status === 400 ? 400 : 502).json({
-          ok: false,
-          error:
-            storeData?.error ||
-            'Store order confirmation failed after payment. Please contact Abhaya Vastra support with your Razorpay payment ID.'
-        });
-      }
-
-      orderNumber = String(storeData.order_number || orderNumber);
-      storeOrderId = String(storeData.order_id || '');
-      trackingUrl = resolveTrackingHref(storeData.tracking_url, orderNumber);
-    }
-
-    session.status = 'paid';
-    session.razorpay_payment_id = paymentId;
-    session.razorpay_order_id = razorpayOrderId;
-    session.razorpay_signature = razorpaySignature;
-    session.store_order_id = storeOrderId;
-    session.store_order_number = orderNumber;
-    session.store_tracking_url = trackingUrl;
-    session.store_response = storeData;
-    session.paid_at = new Date();
-    await session.save();
-
-    if (session.whatsapp_phone_id) {
-      const { cart_summary } = abhayaCatalogService.formatCartSummary(session.items);
-      const receiptText =
-        `✅ *Payment Successful & Order Confirmed!*\n\n` +
-        `*Order #:* ${orderNumber}\n` +
-        `*Paid Amount:* ₹${formatInr(session.total)}\n` +
-        `*Deliver To:* ${session.customer_name}, ${session.address}, ${session.city} - ${session.zip}\n\n` +
-        `*Items Ordered:*\n${cart_summary}\n\n` +
-        `*Track Order:* ${trackingUrl}\n` +
-        `Thank you for shopping with *Abhaya Vastra*! 🛍️`;
-
-      unifiedWhatsAppService
-        .sendMessage(session.user_id.toString(), {
-          recipientNumber: session.customer_phone,
-          whatsappPhoneNumberId: session.whatsapp_phone_id.toString(),
-          messageText: receiptText,
-          messageType: 'text'
-        })
-        .catch((err) => {
-          console.warn('[AbhayaCheckout] Failed to send WhatsApp confirmation:', err.message);
-        });
-    }
-
-    const whatsappUrl = await resolveWhatsAppChatUrl(session);
-    return res.json({
-      ok: true,
-      order_number: orderNumber,
-      tracking_url: trackingUrl,
-      whatsapp_url: whatsappUrl
+    const result = await finalizeAbhayaPaidSession(session, {
+      paymentId: req.body?.razorpay_payment_id,
+      razorpayOrderId: req.body?.razorpay_order_id,
+      razorpaySignature: req.body?.razorpay_signature,
+      verifiedByServer: false
     });
+
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ ok: false, error: result.error });
+    }
+    return res.json(result);
   } catch (error) {
     console.error('[AbhayaCheckout] complete error:', error);
     return res.status(500).json({ ok: false, error: error.message || 'Failed to complete order.' });
   } finally {
     inFlightTokens.delete(token);
   }
+}
+
+export async function getAbhayaCheckoutStatus(req, res) {
+  const token = String(req.params.token || '').trim();
+  if (!token) {
+    return res.status(400).json({ ok: false, error: 'Checkout token is required.' });
+  }
+
+  try {
+    let session = await AbhayaVastraCheckoutSession.findOne({ token });
+    if (!session) {
+      return res.status(404).json({ ok: false, error: 'Checkout session not found or expired.' });
+    }
+
+    if (session.status === 'paid') {
+      const trackingUrl = resolveTrackingHref(session.store_tracking_url, session.store_order_number);
+      if (!session.whatsapp_receipt_sent && !inFlightTokens.has(token)) {
+        await sendAbhayaWhatsAppReceipt(session, session.store_order_number, trackingUrl);
+      }
+      const whatsappUrl = await resolveWhatsAppChatUrl(session);
+      return res.json({
+        ok: true,
+        status: 'paid',
+        order_number: session.store_order_number,
+        tracking_url: trackingUrl,
+        whatsapp_url: whatsappUrl,
+        whatsapp_receipt_sent: Boolean(session.whatsapp_receipt_sent)
+      });
+    }
+
+    if (session.status === 'pending_payment' && session.razorpay_order_id && !inFlightTokens.has(token)) {
+      const verified = await verifySessionPaymentFromServer(session);
+      if (verified.paid) {
+        inFlightTokens.add(token);
+        try {
+          session = await AbhayaVastraCheckoutSession.findOne({ token });
+          if (session) {
+            const finalized = await finalizeAbhayaPaidSession(session, verified);
+            if (finalized.ok) {
+              return res.json({
+                ok: true,
+                status: 'paid',
+                recovered: true,
+                order_number: finalized.order_number,
+                tracking_url: finalized.tracking_url,
+                whatsapp_url: finalized.whatsapp_url,
+                whatsapp_receipt_sent: Boolean(finalized.whatsapp_receipt_sent)
+              });
+            }
+          }
+        } finally {
+          inFlightTokens.delete(token);
+        }
+      }
+    }
+
+    const whatsappUrl = await resolveWhatsAppChatUrl(session);
+    return res.json({
+      ok: true,
+      status: session.status || 'pending_payment',
+      whatsapp_url: whatsappUrl
+    });
+  } catch (error) {
+    console.error('[AbhayaCheckout] status check error:', error);
+    return res.status(500).json({ ok: false, error: error.message || 'Failed to check checkout status.' });
+  }
+}
+
+export async function razorpayCallbackRedirect(req, res) {
+  const token = String(req.params.token || '').trim();
+  const storeUrl = abhayaCatalogService.getStoreUrl();
+  const fallbackRedirect = token ? `${storeUrl}/wa-checkout/${encodeURIComponent(token)}` : `${storeUrl}/wa-shop`;
+
+  if (!token) {
+    return res.redirect(302, fallbackRedirect);
+  }
+
+  try {
+    const session = await AbhayaVastraCheckoutSession.findOne({ token });
+    if (session && session.status !== 'paid' && !inFlightTokens.has(token)) {
+      const pid = String(req.body?.razorpay_payment_id || req.query?.razorpay_payment_id || '').trim();
+      const oid = String(req.body?.razorpay_order_id || req.query?.razorpay_order_id || session.razorpay_order_id || '').trim();
+      const sig = String(req.body?.razorpay_signature || req.query?.razorpay_signature || '').trim();
+
+      let verification = null;
+      if (pid) {
+        verification = { paymentId: pid, razorpayOrderId: oid, razorpaySignature: sig, verifiedByServer: false };
+      } else {
+        const serverCheck = await verifySessionPaymentFromServer(session);
+        if (serverCheck.paid) verification = serverCheck;
+      }
+
+      if (verification) {
+        inFlightTokens.add(token);
+        try {
+          const fresh = await AbhayaVastraCheckoutSession.findOne({ token });
+          if (fresh) {
+            await finalizeAbhayaPaidSession(fresh, verification);
+          }
+        } finally {
+          inFlightTokens.delete(token);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[AbhayaCheckout] callback redirect warning:', err.message);
+  }
+
+  return res.redirect(302, fallbackRedirect);
 }
 
 export async function getAbhayaSessionInfo(req, res) {
@@ -846,7 +1175,7 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
   </style>
 </head>
 <body>
-  <div class="ribbon">✨ Abhaya Vastra • ${bootstrapData.shipping_charge === 0 ? 'Complimentary Pan-India Shipping' : 'Shipping ₹' + bootstrapData.shipping_charge}</div>
+  <div class="ribbon">✨ Abhaya Vastra • Up to 30% OFF Across Collections${bootstrapData.shipping_charge > 0 ? ' • Delivery ₹' + bootstrapData.shipping_charge : ''}</div>
   <div class="topbar">
     <div class="topbar-in">
       <div style="min-width:0;">
@@ -1203,7 +1532,7 @@ export async function renderAbhayaShopPage(req, res, overrides = {}) {
       document.getElementById('totalsBreakdown').innerHTML =
         '<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Subtotal</span><span>₹' + fmt(t.subtotal) + '</span></div>' +
         (t.discount > 0 ? '<div style="display:flex;justify-content:space-between;color:#166534;margin-bottom:4px;"><span>Coupon Discount</span><span>-₹' + fmt(t.discount) + '</span></div>' : '') +
-        '<div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span>Shipping</span><span>' + (t.ship > 0 ? '₹' + fmt(t.ship) : 'FREE') + '</span></div>' +
+        (t.ship > 0 ? '<div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span>Shipping</span><span>₹' + fmt(t.ship) + '</span></div>' : '') +
         '<div style="display:flex;justify-content:space-between;font-weight:800;color:#4A111A;font-size:17px;margin-top:6px;"><span>Total Payable</span><span>₹' + fmt(t.total) + '</span></div>';
       document.getElementById('sheetPayBtn').textContent = 'Pay ₹' + fmt(t.total) + ' with Razorpay';
     }
@@ -1562,6 +1891,8 @@ export async function createAbhayaShopSession(req, res) {
     if (!prepared.ok) {
       return res.status(prepared.status).json({ ok: false, error: prepared.error });
     }
+
+    scheduleBackgroundPaymentVerification(token);
 
     return res.json({
       ...prepared.payload,

@@ -198,18 +198,19 @@ class AbhayaVastraBotService {
     const totalItems = snapshot.items?.length || 0;
     const totalCats = snapshot.categories?.length || 0;
     const shippingNote =
-      snapshot.shipping_charge === 0
-        ? '🚚 Free Pan-India Shipping'
-        : snapshot.free_shipping_threshold
-          ? `🚚 Free Shipping over ₹${formatInr(snapshot.free_shipping_threshold)}`
-          : `🚚 Flat ₹${formatInr(snapshot.shipping_charge)} Shipping`;
+      snapshot.shipping_charge > 0
+        ? `🚚 Delivery ₹${formatInr(snapshot.shipping_charge)}`
+        : '';
+
+    const highlightParts = ['🏷️ *Up to 30% OFF*', `${totalItems} Styles across ${totalCats} Collections`];
+    if (shippingNote) highlightParts.push(shippingNote);
 
     const text =
       `${banner}\n` +
       `🛍️ *Abhaya Vastra — Official Store*\n` +
       (hero.hero_caption ? `${hero.hero_caption}\n\n` : '\n') +
-      `${shippingNote} • ${totalItems} Styles across ${totalCats} Collections\n\n` +
-      `Tap *Shop Online* below to explore our lookbook, pick your size & color, and pay securely.\n\n` +
+      `${highlightParts.join(' • ')}\n\n` +
+      `Tap *Shop Online* below to explore our lookbook, pick your size & color, and enjoy up to 30% OFF.\n\n` +
       `*Quick Replies:*\n` +
       `• *browse* — Shop collections right in chat\n` +
       `• *bestsellers* / *deals* — Curated & under ₹599 picks\n` +
@@ -638,7 +639,7 @@ class AbhayaVastraBotService {
     await this.saveSession(session);
 
     const shippingLine =
-      cartState.shipping_charge > 0 ? `• *Shipping:* ₹${formatInr(cartState.shipping_charge)}\n` : '• *Shipping:* FREE\n';
+      cartState.shipping_charge > 0 ? `• *Shipping:* ₹${formatInr(cartState.shipping_charge)}\n` : '';
 
     await this.sendMessage(ctx, {
       messageType: 'interactive',
@@ -788,7 +789,7 @@ class AbhayaVastraBotService {
     const paymentText =
       `💳 *Complete Online Payment — ₹${cartState.order_total}*\n\n` +
       `*Bag Items (${cartState.cart_item_count}):*\n${cartState.cart_summary}\n\n` +
-      `• *Shipping:* ${cartState.shipping_charge > 0 ? `₹${formatInr(cartState.shipping_charge)}` : 'FREE'}\n` +
+      (cartState.shipping_charge > 0 ? `• *Shipping:* ₹${formatInr(cartState.shipping_charge)}\n` : '') +
       `• *Total Payable:* ₹${cartState.order_total}\n` +
       `• *Deliver To:* ${session.customer_name}, ${session.customer_address}, ${session.customer_city} - ${session.customer_zip}\n\n` +
       `⚠️ *Pending payment:* Your order is confirmed & dispatched only after Razorpay payment succeeds.`;

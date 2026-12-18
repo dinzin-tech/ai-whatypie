@@ -604,7 +604,12 @@ class AbhayaVastraCatalogService {
       if (img) {
         const captionParts = [];
         if (banner.title) captionParts.push(`✨ *${banner.title}*`);
-        if (banner.subtitle) captionParts.push(`_${banner.subtitle}_`);
+        const rawSubtitle = String(banner.subtitle || '').trim();
+        const cleanSubtitle =
+          rawSubtitle && !/gender[\s-]*neutral/i.test(rawSubtitle)
+            ? rawSubtitle
+            : 'Festive & Everyday Styles for Men & Women — Up to 30% OFF';
+        captionParts.push(`_${cleanSubtitle}_`);
         return {
           hero_image: img,
           hero_caption: captionParts.join('\n'),

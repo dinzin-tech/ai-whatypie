@@ -125,6 +125,13 @@ const abhayaVastraCheckoutSessionSchema = new mongoose.Schema(
     paid_at: {
       type: Date
     },
+    whatsapp_receipt_sent: {
+      type: Boolean,
+      default: false
+    },
+    whatsapp_receipt_sent_at: {
+      type: Date
+    },
     expires_at: {
       type: Date,
       default: () => new Date(Date.now() + 24 * 60 * 60 * 1000)
