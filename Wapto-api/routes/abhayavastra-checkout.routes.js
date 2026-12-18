@@ -14,6 +14,15 @@ import {
 
 const router = express.Router();
 
+router.use((req, res, next) => {
+  if (!req.path.startsWith('/media/')) {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+  }
+  next();
+});
+
 router.get('/session-info/:code', getAbhayaSessionInfo);
 router.get('/checkout/:token', renderAbhayaCheckoutPage);
 router.post('/checkout/:token/init-payment', initAbhayaCheckoutPayment);

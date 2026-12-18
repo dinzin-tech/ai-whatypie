@@ -5,8 +5,8 @@ import path from 'path';
 
 const DEFAULT_ABHAYA_API_BASE = 'https://abhaya-vastra-backend-16880379317.us-central1.run.app/api';
 const DEFAULT_ABHAYA_STORE_URL = 'https://abhayavastra.store';
-const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
-const STALE_CACHE_MAX_MS = 30 * 60 * 1000;
+const CATALOG_CACHE_TTL_MS = 15 * 1000;
+const STALE_CACHE_MAX_MS = 5 * 60 * 1000;
 const API_FETCH_TIMEOUT_MS = 9000;
 const CATALOG_MEDIA_DIR = path.join(process.cwd(), 'uploads', 'abhayavastra-catalog');
 const FALLBACK_MEDIA_DIR = path.join(os.tmpdir(), 'whatypie-abhayavastra-catalog');
@@ -202,7 +202,8 @@ class AbhayaVastraCatalogService {
   async _fetchJson(url, headers = {}) {
     const res = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json', ...headers },
+      cache: 'no-store',
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache', ...headers },
       signal: AbortSignal.timeout(API_FETCH_TIMEOUT_MS)
     });
     if (!res.ok) {
@@ -429,18 +430,11 @@ class AbhayaVastraCatalogService {
       return cachedCatalog;
     }
 
-    if (!forceRefresh && cachedCatalog && ageMs < STALE_CACHE_MAX_MS) {
-      this._fetchAndCacheCatalogSnapshot().catch((err) => {
-        console.warn('[AbhayaCatalog] Background refresh failed (serving stale cache):', err.message);
-      });
-      return cachedCatalog;
-    }
-
     try {
       return await this._fetchAndCacheCatalogSnapshot();
     } catch (err) {
       if (cachedCatalog && ageMs < STALE_CACHE_MAX_MS) {
-        console.warn('[AbhayaCatalog] Fetch failed, using recent cache:', err.message);
+        console.warn('[AbhayaCatalog] Fetch failed, using recent fallback cache:', err.message);
         return cachedCatalog;
       }
       throw err;
