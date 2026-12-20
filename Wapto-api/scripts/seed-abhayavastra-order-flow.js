@@ -243,7 +243,13 @@ async function main() {
     }
 
     const cleared = await AutomationExecution.updateMany(
-      { flow_id: existingFlow._id, status: 'waiting' },
+      {
+        status: 'waiting',
+        $or: [
+          { flow_id: existingFlow._id },
+          { user_id: userId, 'input_data.whatsappPhoneNumberId': phoneDoc._id.toString() }
+        ]
+      },
       {
         $set: {
           status: 'cancelled',

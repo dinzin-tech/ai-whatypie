@@ -86,6 +86,7 @@ const triggerInboundMessageReceivedAutomation = async ({
       messageType: message.type,
       userId: whatsappPhoneNumber.user_id.toString(),
       whatsappPhoneNumberId: whatsappPhoneNumber._id.toString(),
+      phoneNumberId: message?.metadata?.phone_number_id || whatsappPhoneNumber.phone_number_id,
       waMessageId: message.id,
       waJid: message.from,
       contactId: contactDoc?._id?.toString(),

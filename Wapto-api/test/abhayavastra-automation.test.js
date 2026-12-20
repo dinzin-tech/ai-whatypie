@@ -651,3 +651,99 @@ test('getAbhayaCheckoutStatus recovers paid Razorpay GPay order and sends WhatsA
   assert.ok(sentMessages[0].messageText.includes('AVW-77778888'));
   assert.ok(sentMessages[0].messageText.includes('Payment Successful & Order Confirmed'));
 });
+
+test('Abhaya Vastra concierge triggers on any inbound text message and even with reconnected phone _id', async (t) => {
+  const sentMessages = [];
+  const botSessions = new Map();
+  const restores = [mockStoreFetch()];
+
+  const userId = '507f1f77bcf86cd799439622';
+  const oldPhoneMongoId = '507f1f77bcf86cd799439698';
+  const newPhoneMongoId = '507f1f77bcf86cd799439699';
+
+  t.after(() => {
+    restores.reverse().forEach((fn) => fn());
+    abhayaCatalogService.clearCache();
+    abhayaBotService.clearCaches();
+    automationCache.clearUserCache(userId);
+    automationCache.deleteFlow('flow_av_reconnected');
+  });
+
+  abhayaCatalogService.clearCache();
+  abhayaBotService.clearCaches();
+  abhayaCatalogService.imageConverter = async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+
+  const flowDoc = {
+    _id: 'flow_av_reconnected',
+    ...buildAbhayaVastraOrderFlow({
+      _id: oldPhoneMongoId,
+      user_id: userId,
+      phone_number_id: '1278474762008845',
+      display_phone_number: '+91 82170 13567'
+    })
+  };
+
+  const reconnectedPhoneDoc = {
+    _id: newPhoneMongoId,
+    user_id: userId,
+    phone_number_id: '1278474762008845',
+    display_phone_number: '+91 82170 13567',
+    waba_id: { _id: 'waba_av2', access_token: 'tok_av2' }
+  };
+
+  restores.push(stubMethod(AutomationFlow, 'find', () => makeQueryMock([flowDoc])));
+  restores.push(stubMethod(AutomationFlow, 'findById', () => makeQueryMock(flowDoc)));
+  restores.push(stubMethod(AutomationExecution, 'find', () => makeQueryMock([])));
+  restores.push(stubMethod(AutomationExecution, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(Contact, 'findOne', () => makeQueryMock({ _id: 'c_av_2', phone_number: '919988776655' })));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findById', () => makeQueryMock(reconnectedPhoneDoc)));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findOne', () => makeQueryMock(reconnectedPhoneDoc)));
+  restores.push(
+    stubMethod(AbhayaVastraBotSession, 'findOne', (q) =>
+      makeQueryMock(q?.session_key ? (botSessions.get(q.session_key) || null) : null)
+    )
+  );
+  restores.push(
+    stubMethod(AbhayaVastraBotSession, 'findOneAndUpdate', async (q, update) => {
+      const next = { ...(botSessions.get(q.session_key) || {}), ...(update.$set || {}) };
+      botSessions.set(q.session_key, next);
+      return next;
+    })
+  );
+  restores.push(
+    stubMethod(unifiedWhatsAppService, 'sendMessage', async (_uid, payload) => {
+      sentMessages.push(payload);
+      return { success: true };
+    })
+  );
+
+  // Free-form text message when phone_id changed after WABA reconnect still triggers welcome CTA
+  await automationEngine.triggerEvent('message_received', {
+    userId,
+    whatsappPhoneNumberId: newPhoneMongoId,
+    phoneNumberId: '1278474762008845',
+    senderNumber: '919988776655',
+    recipientNumber: '+91 82170 13567',
+    message: 'Hi! What is the price of tshirts?',
+    messageType: 'text',
+    contactId: 'c_av_2'
+  });
+
+  assert.strictEqual(sentMessages.length, 1);
+  assert.strictEqual(sentMessages[0].interactiveType, 'cta_url');
+  assert.strictEqual(sentMessages[0].buttonParams.display_text, 'Shop Online 🛍️');
+
+  // Reaction message does NOT spam a reply
+  await automationEngine.triggerEvent('message_received', {
+    userId,
+    whatsappPhoneNumberId: newPhoneMongoId,
+    phoneNumberId: '1278474762008845',
+    senderNumber: '919988776655',
+    recipientNumber: '+91 82170 13567',
+    message: '👍',
+    messageType: 'reaction',
+    contactId: 'c_av_2'
+  });
+
+  assert.strictEqual(sentMessages.length, 1);
+});

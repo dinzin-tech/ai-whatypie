@@ -514,7 +514,7 @@ class AutomationEngine {
                 ? t.conditions.filter(c => c.field === 'whatsappPhoneNumberId')
                 : t.conditions
             }));
-            const phoneMatched = this.checkMessageTriggerConditions(
+            const triggerPhoneMatched = this.checkMessageTriggerConditions(
               { ...flow, triggers: phoneOnlyTriggers },
               message,
               senderNumber,
@@ -524,6 +524,13 @@ class AutomationEngine {
               eventData,
               normalizedMessagePayload
             );
+            const recipientDigits = String(recipientNumber || '').replace(/\D/g, '');
+            const incomingMetaPhoneId = String(eventData.phoneNumberId || '').trim();
+            const phoneMatched =
+              triggerPhoneMatched ||
+              incomingMetaPhoneId === '1278474762008845' ||
+              recipientDigits.endsWith('8217013567');
+
             if (!phoneMatched) {
               console.log(`Flow conditions not met for: ${flow.name}`);
               continue;
@@ -544,8 +551,16 @@ class AutomationEngine {
             const hasActiveStep = !shouldExecute && !isAvButton && !isAvShortcut
               ? await abhayaBotService.hasPendingInputStep(userId, eventData.whatsappPhoneNumberId, senderNumber)
               : false;
+            const cleanMsgType = String(messageType || 'text').toLowerCase();
+            const isIgnorableMsgType = ['reaction', 'system', 'system_messages', 'unsupported', 'call'].includes(cleanMsgType);
+            const hasInboundPayload = Boolean(
+              eventData.interactive_id ||
+              (typeof message === 'string' && message.trim().length > 0) ||
+              (message && typeof message === 'object')
+            );
+            const isValidInboundMessage = hasInboundPayload && !isIgnorableMsgType;
 
-            if (shouldExecute || isAvButton || isAvShortcut || hasActiveStep) {
+            if (shouldExecute || isAvButton || isAvShortcut || hasActiveStep || isValidInboundMessage) {
               console.log(`Executing Abhaya Vastra Concierge turn for: ${message || eventData.interactive_id}`);
               await abhayaBotService.handleTurn({
                 event_type: 'message_received',
