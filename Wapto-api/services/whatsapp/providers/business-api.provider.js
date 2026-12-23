@@ -153,7 +153,7 @@ export default class BusinessAPIProvider extends BaseProvider {
               rows: (listParams?.items || []).map((item, index) => ({
                 id: item.id || `item_${index}`,
                 title: item.title || `Item ${index + 1}`,
-                description: item.description || ''
+                ...(item.description ? { description: item.description } : {})
               }))
             }
           ]

@@ -484,6 +484,10 @@ const processDownstreamInboundTasks = async ({
     }
     await Contact.updateOne({ _id: contactDoc._id }, { $set: contactUpdate });
 
+    if (automatedHandled) {
+      return;
+    }
+
     const chatAssignment = await db.ChatAssignment.findOne({
       sender_number: { $in: [...new Set([message.from, senderPhone, senderPhone ? `+${senderPhone}` : null].filter(Boolean))] },
       whatsapp_phone_number_id: whatsappPhoneNumber._id,

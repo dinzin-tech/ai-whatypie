@@ -17,6 +17,7 @@ let _outboundQueue = null;
 let _outboundWorker = null;
 let _isInitialized = false;
 let _redisErrorLogged = false;
+let _redisReady = false;
 let _io = null;
 
 // Track per-pair spacing across queued background jobs so consecutive queued jobs
@@ -207,9 +208,21 @@ const initializeQueueSystem = () => {
 
   try {
     _redisConnection = createRedisConnection();
+    _redisReady = _redisConnection?.status === 'ready';
+    _redisConnection.on?.('ready', () => {
+      _redisReady = true;
+      _redisErrorLogged = false;
+    });
+    _redisConnection.on?.('close', () => {
+      _redisReady = false;
+    });
+    _redisConnection.on?.('end', () => {
+      _redisReady = false;
+    });
     _redisConnection.on?.('error', (err) => {
+      _redisReady = false;
       if (!_redisErrorLogged) {
-        console.warn('[OutboundQueue] Redis error:', err?.message || err);
+        console.warn('[OutboundQueue] Redis error (using in-process retry fallback when offline):', err?.message || err);
         _redisErrorLogged = true;
       }
     });
@@ -303,15 +316,30 @@ export async function enqueueOutboundRetry({
     payload,
     whatsappPhoneNumberId: whatsappPhoneNumberId ? String(whatsappPhoneNumberId) : null
   };
+  // Never block sender queues waiting for offline Redis; use immediate in-process retry timer when Redis isn't ready.
+  if (_redisConnection && !_redisReady && _redisConnection.status !== 'ready') {
+    console.warn(`[OutboundQueue] Redis not ready (${_redisConnection.status || 'disconnected'}), scheduling in-process retry for ${jobId}`);
+    scheduleInProcessRetry(jobData, safeDelay, 1, { io: _io });
+    return { id: `inproc-${jobId}` };
+  }
+
+  let timeoutId = null;
   try {
-    return await queue.add('deliver-whatsapp-message', jobData, {
+    const addPromise = queue.add('deliver-whatsapp-message', jobData, {
       jobId,
       delay: safeDelay
     });
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Redis queue.add timed out after 1500ms')), 1500);
+      timeoutId.unref?.();
+    });
+    return await Promise.race([addPromise, timeoutPromise]);
   } catch (queueErr) {
     console.warn(`[OutboundQueue] Queue.add failed for ${jobId}, falling back to in-process retry:`, queueErr.message);
     scheduleInProcessRetry(jobData, safeDelay, 1, { io: _io });
     return { id: `fallback-${jobId}` };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
@@ -367,6 +395,63 @@ export function __clearInProcessRetryTimersForTests() {
     clearTimeout(timer);
   }
   inProcessTimers.clear();
+}
+
+export async function __closeOutboundQueueForTests() {
+  __clearInProcessRetryTimersForTests();
+  try {
+    _redisConnection?.disconnect?.(false);
+  } catch {
+    // ignore
+  }
+  try {
+    const workerClient = await Promise.race([
+      Promise.resolve(_outboundWorker?.client).catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), 100))
+    ]);
+    workerClient?.disconnect?.(false);
+  } catch {
+    // ignore
+  }
+  try {
+    const blockingClient = await Promise.race([
+      Promise.resolve(_outboundWorker?.blockingConnection).catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), 100))
+    ]);
+    blockingClient?.disconnect?.(false);
+  } catch {
+    // ignore
+  }
+  try {
+    const queueClient = await Promise.race([
+      Promise.resolve(_outboundQueue?.client).catch(() => null),
+      new Promise((r) => setTimeout(() => r(null), 100))
+    ]);
+    queueClient?.disconnect?.(false);
+  } catch {
+    // ignore
+  }
+  try {
+    await Promise.race([
+      _outboundWorker?.close?.(true),
+      new Promise((r) => setTimeout(r, 200))
+    ]);
+  } catch {
+    // ignore
+  }
+  try {
+    await Promise.race([
+      _outboundQueue?.close?.(),
+      new Promise((r) => setTimeout(r, 200))
+    ]);
+  } catch {
+    // ignore
+  }
+  _outboundWorker = null;
+  _outboundQueue = null;
+  _redisConnection = null;
+  _isInitialized = false;
+  _redisReady = false;
 }
 
 export default {

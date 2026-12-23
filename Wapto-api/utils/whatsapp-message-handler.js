@@ -100,6 +100,24 @@ export function parseIncomingMessage(message) {
       fileType = "reaction";
       break;
 
+    case "button":
+      interactiveId = message.button?.payload || message.button?.text || null;
+      content = message.button?.text || message.button?.payload || null;
+      fileType = "button";
+      break;
+
+    case "sticker":
+      mediaId = message.sticker?.id || null;
+      mimeType = message.sticker?.mime_type || "image/webp";
+      content = null;
+      fileType = "sticker";
+      break;
+
+    case "contacts":
+      content = message.contacts?.[0]?.name?.formatted_name || "[Contact shared]";
+      fileType = "contacts";
+      break;
+
     case "unsupported":
       content = message.errors?.[0]?.details || message.errors?.[0]?.title || "[Unsupported message]";
       fileType = "unsupported";

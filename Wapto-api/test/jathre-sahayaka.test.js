@@ -39,7 +39,10 @@ const { buildJathreSahayakaFlow, resolveJathrePhone } = await import('../scripts
 const { default: automationEngine } = await import('../utils/automation-engine.js');
 const { default: automationCache } = await import('../utils/automation-cache.js');
 const { AutomationExecution } = await import('../models/index.js');
-const { MISSING_PERSON_MANDATORY_NOTICE, AI_UNAVAILABLE_MESSAGE } = await import('../services/jathre-i18n.service.js');
+const { MISSING_PERSON_MANDATORY_NOTICE, AI_UNAVAILABLE_MESSAGE, MAIN_MENU_LIST_ITEMS, PROBLEM_CATEGORIES, LOCATION_CATEGORIES } = await import('../services/jathre-i18n.service.js');
+const { parseIncomingMessage } = await import('../utils/whatsapp-message-handler.js');
+const { enqueueOutboundRetry, __clearInProcessRetryTimersForTests, __closeOutboundQueueForTests } = await import('../queues/whatsapp-outbound-queue.js');
+const BusinessAPIProvider = (await import('../services/whatsapp/providers/business-api.provider.js')).default;
 
 function stubMethod(target, key, impl) {
   const original = target[key];
@@ -1032,4 +1035,229 @@ test('Button/trigger reliability & map pins across Admin, Police, and BBMP + sto
   const gcsStore = new AWSStorage({ gcsBucket: 'jathre-media-bucket' });
   assert.strictEqual(gcsStore.isConfigured(), true);
   assert.strictEqual(gcsStore.buildPublicUrl('uploads/whatsapp/image/test.jpg'), 'https://storage.googleapis.com/jathre-media-bucket/uploads/whatsapp/image/test.jpg');
+});
+
+test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry, and webhook suppression', async (t) => {
+  // 1. Validate WhatsApp Cloud API interactive character limits on ALL Kannada & English menus
+  for (const langKey of ['en', 'kn']) {
+    for (const item of MAIN_MENU_LIST_ITEMS[langKey]) {
+      assert.ok(item.title.length <= 24, `Main menu ${langKey} title too long (${item.title.length}): ${item.title}`);
+      assert.ok((item.description || '').length <= 72, `Main menu ${langKey} description too long`);
+    }
+  }
+  for (const cat of PROBLEM_CATEGORIES) {
+    assert.ok(`${cat.num}. ${cat.listEn || cat.en}`.length <= 24, `Problem EN title > 24: ${cat.listEn || cat.en}`);
+    assert.ok(`${cat.num}. ${cat.kn}`.length <= 24, `Problem KN title > 24: ${cat.kn}`);
+  }
+  for (const loc of LOCATION_CATEGORIES) {
+    assert.ok(`${loc.num}. ${loc.listEn || loc.en}`.length <= 24, `Location EN title > 24: ${loc.listEn || loc.en}`);
+    assert.ok(`${loc.num}. ${loc.kn}`.length <= 24, `Location KN title > 24: ${loc.kn}`);
+  }
+
+  // Verify buildInteractiveObject omits empty row descriptions
+  const provider = new BusinessAPIProvider();
+  const builtList = provider.buildInteractiveObject({
+    interactiveType: 'list',
+    messageText: 'Choose option',
+    listParams: {
+      header: 'Header',
+      buttonTitle: 'Choose',
+      sectionTitle: 'Options',
+      items: [{ id: 'a', title: '1. Option A', description: '' }]
+    }
+  });
+  assert.strictEqual('description' in builtList.action.sections[0].rows[0], false);
+
+  // 2. Verify parseIncomingMessage extracts button & sticker safely
+  const parsedBtn = parseIncomingMessage({
+    type: 'button',
+    button: { text: 'Yes', payload: 'js:prob:danger_yes' }
+  });
+  assert.strictEqual(parsedBtn.interactiveId, 'js:prob:danger_yes');
+  assert.strictEqual(parsedBtn.content, 'Yes');
+
+  const parsedSticker = parseIncomingMessage({
+    type: 'sticker',
+    sticker: { id: 'stk_1', mime_type: 'image/webp' }
+  });
+  assert.strictEqual(parsedSticker.fileType, 'sticker');
+  assert.strictEqual(parsedSticker.content, null);
+
+  // 3. Verify enqueueOutboundRetry does NOT hang when Redis is down
+  t.after(async () => {
+    await __closeOutboundQueueForTests();
+  });
+  const startMs = Date.now();
+  const queuedJob = await enqueueOutboundRetry({
+    messageId: '65f000000000000000000001',
+    phoneNumberId: '772106959316644',
+    payload: { messaging_product: 'whatsapp', to: '919800000099', type: 'text', text: { body: 'hi' } },
+    delayMs: 5000
+  });
+  const elapsedMs = Date.now() - startMs;
+  __clearInProcessRetryTimersForTests();
+  assert.ok(queuedJob.id, 'Should return in-process fallback job id when Redis is offline');
+  assert.ok(elapsedMs < 2500, `enqueueOutboundRetry must not deadlock when Redis is offline (took ${elapsedMs}ms)`);
+
+  // 4. End-to-end node verification across Kannada, Location pins, Non-text guards, Violence shortcut, and Recovery
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  // 4a. Kannada full Found Item flow + non-text sticker rejection guard
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'ನಮಸ್ಕಾರ' });
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:lang:kn' });
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:menu:2' });
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:lf:found' });
+  // Empty/sticker payload during lf_item_name must re-prompt instead of advancing with blank string
+  const rBlankItem = await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: '[sticker message]', messageType: 'sticker' });
+  assert.strictEqual(rBlankItem.action, 'lf_item_name_retry');
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'ಪರ್ಸ್' });
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'ಕಪ್ಪು ಬಣ್ಣದ ಚರ್ಮದ ಪರ್ಸ್' });
+  // Share WhatsApp GPS Location pin at lf_location!
+  await h.sendVisitorTurn({
+    phone: '919800000091',
+    contactId: 'c_kn1',
+    messageType: 'location',
+    message: JSON.stringify({ latitude: 13.0991, longitude: 77.3912, name: 'Bus Stand' }),
+    rawMessage: { type: 'location', location: { latitude: 13.0991, longitude: 77.3912, name: 'Bus Stand' } }
+  });
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:lf:skip_photo' });
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:lf:handover_yes' });
+  const rFoundKn = await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'ಮುಖ್ಯ ಸಹಾಯ ಕೇಂದ್ರ' });
+  assert.strictEqual(rFoundKn.action, 'lf_created');
+  const foundInc = h.state.incidents.find((i) => i.ticket_id === rFoundKn.ticket_id);
+  assert.strictEqual(foundInc.category, 'FOUND_ITEM');
+  assert.strictEqual(foundInc.department, 'POLICE');
+  assert.strictEqual(foundInc.latitude, 13.0991);
+
+  // 4b. Violence shortcut sends ONLY ONE message (no double category-list + prompt burst)
+  const sentBeforeViolence = h.state.messagesSent.length;
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:cmd:menu' });
+  const sentBeforeText = h.state.messagesSent.length;
+  const rViol = await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'fight near stage' });
+  assert.strictEqual(rViol.action, 'violence_direct_entry');
+  assert.strictEqual(h.state.messagesSent.length - sentBeforeText, 1);
+
+  // 4c. Stale button double-tap guard during main_menu
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:cmd:menu' });
+  const rStale = await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:prob:skip_gps' });
+  assert.strictEqual(rStale.action, 'stale_interactive_ignored');
+
+  // 4d. Parking shortcut via js:veh:* from main_menu
+  const rParkBtn = await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', interactiveId: 'js:veh:car' });
+  assert.strictEqual(rParkBtn.action, 'park_ask_location');
+  await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'NH4 Toll Gate' });
+  const rParkDone = await h.sendVisitorTurn({ phone: '919800000091', contactId: 'c_kn1', message: 'Need car parking' });
+  assert.strictEqual(rParkDone.action, 'park_unverified_handover');
+
+  // 4e. Unexpected runtime error in _executeTurn sends graceful recovery message instead of silent drop
+  const origExecute = jathreBotService._executeTurn;
+  try {
+    jathreBotService._executeTurn = async (_evt, onReady) => {
+      onReady(
+        { userId: h.userId, whatsappPhoneNumberId: h.phoneMongoId, visitorPhone: '919800000099' },
+        { step: 'prob_description', language: 'en', save: async () => {} }
+      );
+      throw new Error('Simulated DB glitch');
+    };
+    const errSentBefore = h.state.messagesSent.length;
+    const rErr = await jathreBotService.handleTurn({
+      message: 'hello',
+      senderNumber: '919800000099',
+      recipientNumber: '+917411001943',
+      userId: h.userId,
+      whatsappPhoneNumberId: h.phoneMongoId
+    });
+    assert.strictEqual(rErr.handled, false);
+    assert.strictEqual(h.state.messagesSent.length, errSentBefore + 1);
+    assert.ok(h.state.messagesSent.at(-1).messageText.includes('temporary issue'));
+  } finally {
+    jathreBotService._executeTurn = origExecute;
+  }
+
+  // 5. Full handleIncomingMessage webhook test: out_of_working_hours + welcome_message MUST NOT fire when Jathre handled it
+  const sentBeforeWebhook = h.state.messagesSent.length;
+  const origCfgFindOne = WabaConfiguration.findOne;
+  const origWhHoursFindOne = WorkingHours.findOne;
+  const origMsgFindOne = Message.findOne;
+  const origMsgCreate = Message.create;
+  const origContactFindOne = Contact.findOne;
+  const origContactCreate = Contact.create;
+  const origContactUpdateOne = Contact.updateOne;
+  const origUserFindById = User.findById;
+  const origChatAssignFindOne = ChatAssignment.findOne;
+  const origMsgBotFind = MessageBot.find;
+  const origGetFlows2 = automationCache.getUserActiveFlows;
+  const origExecFindOne2 = AutomationExecution.findOne;
+  const origPhoneFindOne2 = WhatsappPhoneNumber.findOne;
+  const origPhoneFindById2 = WhatsappPhoneNumber.findById;
+  t.after(() => {
+    WabaConfiguration.findOne = origCfgFindOne;
+    WorkingHours.findOne = origWhHoursFindOne;
+    Message.findOne = origMsgFindOne;
+    Message.create = origMsgCreate;
+    Contact.findOne = origContactFindOne;
+    Contact.create = origContactCreate;
+    Contact.updateOne = origContactUpdateOne;
+    User.findById = origUserFindById;
+    ChatAssignment.findOne = origChatAssignFindOne;
+    MessageBot.find = origMsgBotFind;
+    automationCache.getUserActiveFlows = origGetFlows2;
+    AutomationExecution.findOne = origExecFindOne2;
+    WhatsappPhoneNumber.findOne = origPhoneFindOne2;
+    WhatsappPhoneNumber.findById = origPhoneFindById2;
+  });
+
+  const jathrePhoneDoc = {
+    ...h.phoneDoc,
+    phone_number_id: '772106959316644',
+    display_phone_number: '+917411001943'
+  };
+  const cWh = h.makeContactObj('919800000092', 'c_wh_1');
+  WhatsappPhoneNumber.findOne = () => makeQueryMock(jathrePhoneDoc);
+  WhatsappPhoneNumber.findById = () => makeQueryMock(jathrePhoneDoc);
+  AutomationExecution.findOne = () => makeQueryMock(null);
+  Message.findOne = () => makeQueryMock(null);
+  Message.create = async (doc) => ({ _id: 'm_wh_1', ...doc });
+  Contact.findOne = () => makeQueryMock(cWh);
+  Contact.create = async (doc) => h.makeContactObj(doc.phone_number, 'c_wh_1');
+  Contact.updateOne = async () => ({});
+  User.findById = () => makeQueryMock(null);
+  ChatAssignment.findOne = () => makeQueryMock(null);
+  MessageBot.find = () => makeQueryMock([]);
+  automationCache.getUserActiveFlows = async () => [];
+  WabaConfiguration.findOne = () => makeQueryMock({
+    waba_id: h.wabaId,
+    out_of_working_hours: { type: 'text', id: 'ooh_1' },
+    welcome_message: { type: 'text', id: 'wel_1' },
+    fallback_message: { type: 'text', id: 'fb_1' }
+  });
+  WorkingHours.findOne = () => makeQueryMock({ enabled: false });
+
+  await handleIncomingMessage({
+    body: {
+      entry: [{
+        id: 'waba_test',
+        changes: [{
+          field: 'messages',
+          value: {
+            metadata: { phone_number_id: '772106959316644', display_phone_number: '917411001943' },
+            contacts: [{ profile: { name: 'Webhook Tester' }, wa_id: '919800000092' }],
+            messages: [{
+              from: '919800000092',
+              id: 'wamid.test_jathre_unique_001',
+              timestamp: String(Math.floor(Date.now() / 1000)),
+              type: 'text',
+              text: { body: 'HI' }
+            }]
+          }
+        }]
+      }]
+    }
+  }, null, null, null, { deferDownstream: false });
+
+  const afterWebhookSent = h.state.messagesSent.slice(sentBeforeWebhook);
+  assert.strictEqual(afterWebhookSent.length, 1, 'Webhook must produce exactly 1 Jathre reply without WabaConfiguration collision');
+  assert.ok(afterWebhookSent[0].messageText.includes('Welcome to Nelamangala Kadlekai Jathre'));
+  assert.ok(sentBeforeViolence >= 0);
 });

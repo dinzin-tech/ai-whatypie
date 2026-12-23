@@ -44,14 +44,14 @@ export const MAIN_MENU_TEXT = {
 export const MAIN_MENU_LIST_ITEMS = {
   kn: [
     { id: 'js:menu:1', title: '1. ಸಮಸ್ಯೆ ವರದಿ ಮಾಡಿ', description: 'ಕಸ, ನೀರು, ಶೌಚಾಲಯ, ಜನಸಂದಣಿ, ವಿದ್ಯುತ್' },
-    { id: 'js:menu:2', title: '2. ಕಳೆದುಹೋದ / ಸಿಕ್ಕ ವಸ್ತು', description: 'ಕಳೆದುಹೋದ ಅಥವಾ ಸಿಕ್ಕ ವಸ್ತುಗಳ ಮಾಹಿತಿ' },
+    { id: 'js:menu:2', title: '2. ಕಳೆದುಹೋದ/ಸಿಕ್ಕ ವಸ್ತು', description: 'ಕಳೆದುಹೋದ ಅಥವಾ ಸಿಕ್ಕ ವಸ್ತುಗಳ ಮಾಹಿತಿ' },
     { id: 'js:menu:3', title: '3. ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ', description: 'ತುರ್ತು ಮಾನವ ಸಹಾಯ (CRITICAL)' },
-    { id: 'js:menu:4', title: '4. ಸ್ಥಳ ಮತ್ತು ದಾರಿ ಮಾಹಿತಿ', description: 'ಪೊಲೀಸ್, ವೈದ್ಯಕೀಯ, ನೀರು, ಶೌಚಾಲಯ' },
+    { id: 'js:menu:4', title: '4. ಸ್ಥಳ / ದಾರಿ ಮಾಹಿತಿ', description: 'ಪೊಲೀಸ್, ವೈದ್ಯಕೀಯ, ನೀರು, ಶೌಚಾಲಯ' },
     { id: 'js:menu:5', title: '5. ವೈದ್ಯಕೀಯ ಸಹಾಯ', description: 'ಪ್ರಥಮ ಚಿಕಿತ್ಸೆ / ವೈದ್ಯಕೀಯ ಸಂಪರ್ಕ' },
     { id: 'js:menu:6', title: '6. ಪಾರ್ಕಿಂಗ್ ಮಾಹಿತಿ', description: 'ದೃಢೀಕೃತ ಪಾರ್ಕಿಂಗ್ ಸ್ಥಳಗಳು' },
     { id: 'js:menu:7', title: '7. ಇತರೆ ಸಹಾಯ', description: 'ಸಾಮಾನ್ಯ ಸಹಾಯ ಅಥವಾ ಪ್ರಶ್ನೆ' },
-    { id: 'js:menu:8', title: '8. ದೂರಿನ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ', description: 'ಟಿಕೆಟ್ ಸಂಖ್ಯೆಯಿಂದ ಸ್ಥಿತಿ ತಿಳಿಯಿರಿ' },
-    { id: 'js:menu:9', title: '9. ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಮಾತಾಡಿ', description: 'ನೇರವಾಗಿ ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಸಂಪರ್ಕ' }
+    { id: 'js:menu:8', title: '8. ದೂರಿನ ಸ್ಥಿತಿ', description: 'ಟಿಕೆಟ್ ಸಂಖ್ಯೆಯಿಂದ ಸ್ಥಿತಿ ತಿಳಿಯಿರಿ' },
+    { id: 'js:menu:9', title: '9. ಸ್ವಯಂಸೇವಕರು', description: 'ನೇರವಾಗಿ ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಸಂಪರ್ಕ' }
   ],
   en: [
     { id: 'js:menu:1', title: '1. Report a Problem', description: 'Garbage, water, toilet, crowd, lights' },
@@ -67,26 +67,26 @@ export const MAIN_MENU_LIST_ITEMS = {
 };
 
 export const PROBLEM_CATEGORIES = [
-  { key: 'SANITATION', num: '1', en: 'Garbage / Cleanliness', kn: 'ಕಸ / ಸ್ವಚ್ಛತೆ' },
-  { key: 'DRINKING_WATER', num: '2', en: 'Drinking Water', kn: 'ಕುಡಿಯುವ ನೀರು' },
-  { key: 'TOILET', num: '3', en: 'Toilet / Sanitation', kn: 'ಶೌಚಾಲಯ / ನೈರ್ಮಲ್ಯ' },
-  { key: 'CROWD_CONGESTION', num: '4', en: 'Crowd Congestion', kn: 'ಜನಸಂದಣಿ' },
-  { key: 'ROAD_ACCESS', num: '5', en: 'Road / Entrance Access', kn: 'ರಸ್ತೆ / ಪ್ರವೇಶ ದ್ವಾರ' },
-  { key: 'ELECTRICITY', num: '6', en: 'Electricity / Streetlights', kn: 'ವಿದ್ಯುತ್ / ಬೀದಿ ದೀಪ' },
-  { key: 'VIOLENCE', num: '7', en: 'Violence / Safety / Police', kn: 'ಹಿಂಸೆ / ಗಲಾಟೆ / ಪೊಲೀಸ್ ಸಹಾಯ' },
-  { key: 'OTHER', num: '8', en: 'Other', kn: 'ಇತರೆ' }
+  { key: 'SANITATION', num: '1', en: 'Garbage / Cleanliness', listEn: 'Garbage / Cleanliness', kn: 'ಕಸ / ಸ್ವಚ್ಛತೆ' },
+  { key: 'DRINKING_WATER', num: '2', en: 'Drinking Water', listEn: 'Drinking Water', kn: 'ಕುಡಿಯುವ ನೀರು' },
+  { key: 'TOILET', num: '3', en: 'Toilet / Sanitation', listEn: 'Toilet / Sanitation', kn: 'ಶೌಚಾಲಯ / ನೈರ್ಮಲ್ಯ' },
+  { key: 'CROWD_CONGESTION', num: '4', en: 'Crowd Congestion', listEn: 'Crowd Congestion', kn: 'ಜನಸಂದಣಿ' },
+  { key: 'ROAD_ACCESS', num: '5', en: 'Road / Entrance Access', listEn: 'Road / Entrance', kn: 'ರಸ್ತೆ / ಪ್ರವೇಶ' },
+  { key: 'ELECTRICITY', num: '6', en: 'Electricity / Streetlights', listEn: 'Electricity / Lights', kn: 'ವಿದ್ಯುತ್ / ದೀಪ' },
+  { key: 'VIOLENCE', num: '7', en: 'Violence / Safety / Police', listEn: 'Violence / Police', kn: 'ಹಿಂಸೆ / ಪೊಲೀಸ್' },
+  { key: 'OTHER', num: '8', en: 'Other', listEn: 'Other', kn: 'ಇತರೆ' }
 ];
 
 export const LOCATION_CATEGORIES = [
-  { key: 'police_assistance', num: '1', en: 'Police assistance', kn: 'ಪೊಲೀಸ್ ಸಹಾಯ' },
-  { key: 'medical_help', num: '2', en: 'Medical help', kn: 'ವೈದ್ಯಕೀಯ ಸಹಾಯ' },
-  { key: 'drinking_water', num: '3', en: 'Drinking water', kn: 'ಕುಡಿಯುವ ನೀರು' },
-  { key: 'toilets', num: '4', en: 'Toilets', kn: 'ಶೌಚಾಲಯಗಳು' },
-  { key: 'lost_found_counter', num: '5', en: 'Lost & Found counter', kn: 'ಕಳೆದುಹೋದ ವಸ್ತುಗಳ ಕೌಂಟರ್' },
-  { key: 'parking', num: '6', en: 'Parking', kn: 'ಪಾರ್ಕಿಂಗ್' },
-  { key: 'entry_point', num: '7', en: 'Entry points', kn: 'ಪ್ರವೇಶ ದ್ವಾರಗಳು' },
-  { key: 'exit_point', num: '8', en: 'Exit points', kn: 'ನಿರ್ಗಮನ ದ್ವಾರಗಳು' },
-  { key: 'helpdesk', num: '9', en: 'Information / Helpdesk', kn: 'ಮಾಹಿತಿ / ಸಹಾಯ ಕೇಂದ್ರ' }
+  { key: 'police_assistance', num: '1', en: 'Police assistance', listEn: 'Police assistance', kn: 'ಪೊಲೀಸ್ ಸಹಾಯ' },
+  { key: 'medical_help', num: '2', en: 'Medical help', listEn: 'Medical help', kn: 'ವೈದ್ಯಕೀಯ ಸಹಾಯ' },
+  { key: 'drinking_water', num: '3', en: 'Drinking water', listEn: 'Drinking water', kn: 'ಕುಡಿಯುವ ನೀರು' },
+  { key: 'toilets', num: '4', en: 'Toilets', listEn: 'Toilets', kn: 'ಶೌಚಾಲಯಗಳು' },
+  { key: 'lost_found_counter', num: '5', en: 'Lost & Found counter', listEn: 'Lost & Found Desk', kn: 'ಕಳೆದ ವಸ್ತು ಕೌಂಟರ್' },
+  { key: 'parking', num: '6', en: 'Parking', listEn: 'Parking', kn: 'ಪಾರ್ಕಿಂಗ್' },
+  { key: 'entry_point', num: '7', en: 'Entry points', listEn: 'Entry points', kn: 'ಪ್ರವೇಶ ದ್ವಾರಗಳು' },
+  { key: 'exit_point', num: '8', en: 'Exit points', listEn: 'Exit points', kn: 'ನಿರ್ಗಮನ ದ್ವಾರಗಳು' },
+  { key: 'helpdesk', num: '9', en: 'Information / Helpdesk', listEn: 'Info / Helpdesk', kn: 'ಮಾಹಿತಿ ಕೇಂದ್ರ' }
 ];
 
 export const MISSING_PERSON_MANDATORY_NOTICE =

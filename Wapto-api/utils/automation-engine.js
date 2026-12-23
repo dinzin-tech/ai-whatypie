@@ -114,39 +114,6 @@ class AutomationEngine {
       const triggers = await automationCache.getUserActiveFlows(userId);
       console.log(`Found ${triggers.length} triggers for user ${userId}`);
 
-      const cleanMsgTypeEarly = String(messageType || 'text').toLowerCase();
-      const isIgnorableMsgTypeEarly = ['reaction', 'system', 'system_messages', 'unsupported', 'call'].includes(cleanMsgTypeEarly);
-      const recipientDigitsEarly = String(recipientNumber || '').replace(/\D/g, '');
-      const incomingMetaPhoneIdEarly = String(eventData.phoneNumberId || '').trim();
-      const isJathreInteractiveId = String(eventData.interactive_id || '').startsWith('js:');
-      const isConfiguredJathrePhone =
-        incomingMetaPhoneIdEarly === JATHRE_DEFAULT_PHONE_NUMBER_ID ||
-        (JATHRE_DEFAULT_PHONE_SUFFIX && recipientDigitsEarly.endsWith(JATHRE_DEFAULT_PHONE_SUFFIX));
-
-      if (!isIgnorableMsgTypeEarly && (isConfiguredJathrePhone || isJathreInteractiveId)) {
-        console.log(`[JathreSahayaka] Priority routing turn for ${recipientNumber || incomingMetaPhoneIdEarly} (interactive=${eventData.interactive_id || 'none'})`);
-        await jathreBotService.handleTurn({
-          event_type: 'message_received',
-          message,
-          interactive_id: eventData.interactive_id || null,
-          messagePayload: {
-            ...(normalizedMessagePayload || {}),
-            ...(eventData.fileUrl ? { file_url: eventData.fileUrl } : {}),
-            ...(eventData.rawMessage ? { messageContext: eventData.rawMessage } : {})
-          },
-          senderNumber,
-          recipientNumber,
-          userId,
-          messageType,
-          contactId: eventData.contactId || contact?._id?.toString() || null,
-          contact,
-          whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
-          timestamp: new Date()
-        });
-        eventData._handledByConcierge = true;
-        return;
-      }
-
       const orderTriggers = triggers.filter(t => t.event_type === 'order_received');
       console.log(`Found ${orderTriggers.length} order received triggers`);
 

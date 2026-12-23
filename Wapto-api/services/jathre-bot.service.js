@@ -72,6 +72,31 @@ function extractPhotoFromPayload(messagePayload) {
   return null;
 }
 
+function extractReadableLocation(messagePayload, rawText) {
+  const loc = extractLocationFromPayload(messagePayload, rawText);
+  if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) {
+    return null;
+  }
+  const latStr = Number(loc.latitude).toFixed(5);
+  const lngStr = Number(loc.longitude).toFixed(5);
+  const readable = loc.name ? `${loc.name} (GPS: ${latStr}, ${lngStr})` : `GPS: ${latStr}, ${lngStr}`;
+  return {
+    latitude: loc.latitude,
+    longitude: loc.longitude,
+    text: readable
+  };
+}
+
+function isUsableText(rawText) {
+  if (!rawText) return false;
+  const trimmed = String(rawText).trim();
+  if (!trimmed) return false;
+  if (/^\[(unknown|unsupported|sticker|audio|video|image|document|reaction)\b.*\]$/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
 function parseLanguageFromContact(contact) {
   if (!contact) return null;
   const cf = contact.custom_fields;
@@ -212,7 +237,7 @@ class JathreBotService {
         items: items.map((it, idx) => ({
           id: String(it.id || `item_${idx}`).slice(0, 200),
           title: String(it.title || `Option ${idx + 1}`).trim().slice(0, 24) || `Option ${idx + 1}`,
-          description: String(it.description || '').trim().slice(0, 72)
+          ...(it.description ? { description: String(it.description).trim().slice(0, 72) } : {})
         }))
       };
     }
@@ -415,6 +440,43 @@ class JathreBotService {
   }
 
   async handleTurn(eventData) {
+    let ctx = null;
+    let session = null;
+    try {
+      const result = await this._executeTurn(eventData, (resolvedCtx, resolvedSession) => {
+        ctx = resolvedCtx;
+        session = resolvedSession;
+      });
+      return result;
+    } catch (err) {
+      console.error(`[JathreBot] Unexpected handleTurn error at step=${session?.step || 'unknown'}:`, err);
+      if (ctx?.visitorPhone && ctx?.userId && ctx?.whatsappPhoneNumberId) {
+        const lang = session?.language === 'kn' ? 'kn' : 'en';
+        try {
+          if (session) {
+            session.step = session.language ? 'main_menu' : 'idle';
+            session.flow_type = '';
+            session.draft_data = {};
+            await session.save();
+          }
+          await this.sendReturnMenuButtons(
+            ctx,
+            lang,
+            msg(
+              lang,
+              '⚠️ Sorry, we hit a temporary issue processing that step. Please tap *Main Menu* or try again.',
+              '⚠️ ಕ್ಷಮಿಸಿ, ತಾತ್ಕಾಲಿಕ ತಾಂತ್ರಿಕ ದೋಷ ಉಂಟಾಗಿದೆ. ದಯವಿಟ್ಟು *ಮುಖ್ಯ ಮೆನು* ಒತ್ತಿ ಅಥವಾ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.'
+            )
+          );
+        } catch (recoveryErr) {
+          console.error('[JathreBot] Recovery reply failed:', recoveryErr.message);
+        }
+      }
+      return { handled: false, error: err.message };
+    }
+  }
+
+  async _executeTurn(eventData, onContextReady = null) {
     const {
       message,
       interactive_id: interactiveId,
@@ -443,6 +505,7 @@ class JathreBotService {
     };
 
     const session = await this.getSession(userId, whatsappPhoneNumberId, visitorPhone, contactDoc);
+    if (onContextReady) onContextReady(ctx, session);
     session.last_message_at = new Date();
     if (!session.contact_id && ctx.contactId) {
       session.contact_id = ctx.contactId;
@@ -451,7 +514,8 @@ class JathreBotService {
     const rawText = typeof message === 'string'
       ? message.trim()
       : (message?.body ? String(message.body).trim() : '');
-    const lowerText = rawText.toLowerCase();
+    const usableText = isUsableText(rawText) ? rawText : '';
+    const lowerText = usableText.toLowerCase();
     const cleanInteractive = String(interactiveId || '').trim();
 
     // Global command: Language switch
@@ -514,8 +578,21 @@ class JathreBotService {
       HANDOVER_KEYWORDS.includes(lowerText) ||
       (session.step === 'main_menu' && lowerText === '9')
     ) {
+      if (session.human_handover_active) {
+        const activeLang = session.language || 'en';
+        await this.sendReturnMenuButtons(
+          ctx,
+          activeLang,
+          msg(
+            activeLang,
+            '🤝 Your chat is already queued for a human volunteer. Please type your details here or tap Main Menu.',
+            '🤝 ನಿಮ್ಮ ಚಾಟ್ ಈಗಾಗಲೇ ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಸಂಪರ್ಕದಲ್ಲಿದೆ. ದಯವಿಟ್ಟು ಇಲ್ಲಿ ಸಂದೇಶ ಕಳುಹಿಸಿ ಅಥವಾ ಮುಖ್ಯ ಮೆನು ಒತ್ತಿ.'
+          )
+        );
+        return { handled: true, action: 'human_handover_already_active' };
+      }
       await this.triggerHumanHandover(ctx, session, {
-        reason: rawText || 'Visitor selected Talk to a Volunteer (9)',
+        reason: usableText || 'Visitor selected Talk to a Volunteer (9)',
         team: 'General Support Team'
       });
       return { handled: true, action: 'human_handover' };
@@ -594,11 +671,18 @@ class JathreBotService {
       session.draft_data = {};
       return this.handleProblemFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload);
     }
-    if (cleanInteractive === 'js:lf:lost' || cleanInteractive === 'js:lf:found') {
+      if (cleanInteractive === 'js:lf:lost' || cleanInteractive === 'js:lf:found') {
       session.flow_type = 'LOST_FOUND';
       session.step = 'lf_branch';
       session.draft_data = {};
-      return this.handleLostFoundFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload);
+      return this.handleLostFoundFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
+    }
+
+    if (cleanInteractive.startsWith('js:veh:') && !session.step.startsWith('park_')) {
+      session.flow_type = 'PARKING';
+      session.step = 'park_vehicle';
+      session.draft_data = {};
+      return this.handleParkingFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
     }
 
     // Direct critical missing-person keyword detection even from idle/menu
@@ -627,10 +711,10 @@ class JathreBotService {
 
       if (
         /\b(violence|fight|fighting|assault|attack|theft|robbery|harass|police)\b/i.test(lowerText) ||
-        /ಗಲಾಟೆ|ಹಿಂಸೆ|ಹೊಡೆದಾಟ|ಕಳ್ಳತನ|ಪೊಲೀಸ್/.test(rawText)
+        /ಗಲಾಟೆ|ಹಿಂಸೆ|ಹೊಡೆದಾಟ|ಕಳ್ಳತನ|ಪೊಲೀಸ್/.test(usableText)
       ) {
-        await this.enterMenuOption(ctx, session, lang, '1');
-        // Pre-select Violence / Safety / Police and ask description immediately
+        session.flow_type = 'REPORT_PROBLEM';
+        session.invalid_attempts = 0;
         session.draft_data = { category: 'VIOLENCE', subcategory: 'Violence / Safety / Police' };
         session.step = 'prob_description';
         await session.save();
@@ -647,38 +731,53 @@ class JathreBotService {
 
       if (lowerText.startsWith('jsh-')) {
         session.step = 'status_ticket_id';
-        return this.handleStatusFlow(ctx, session, lang, rawText);
+        return this.handleStatusFlow(ctx, session, lang, usableText);
       }
     }
 
     // Dispatch active multi-step flows
     if (session.step.startsWith('prob_')) {
-      return this.handleProblemFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload);
+      return this.handleProblemFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
     }
     if (session.step.startsWith('lf_')) {
-      return this.handleLostFoundFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload);
+      return this.handleLostFoundFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
     }
     if (session.step.startsWith('mp_')) {
-      return this.handleMissingPersonFlow(ctx, session, lang, rawText, cleanInteractive);
+      return this.handleMissingPersonFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
     }
     if (session.step.startsWith('loc_')) {
-      return this.handleLocationDirectionsFlow(ctx, session, lang, rawText, cleanInteractive);
+      return this.handleLocationDirectionsFlow(ctx, session, lang, usableText, cleanInteractive);
     }
     if (session.step.startsWith('med_')) {
-      return this.handleMedicalFlow(ctx, session, lang, rawText, cleanInteractive);
+      return this.handleMedicalFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
     }
     if (session.step.startsWith('park_')) {
-      return this.handleParkingFlow(ctx, session, lang, rawText, cleanInteractive);
+      return this.handleParkingFlow(ctx, session, lang, usableText, cleanInteractive, messagePayload);
     }
     if (session.step.startsWith('gen_')) {
-      return this.handleGeneralFlow(ctx, session, lang, rawText);
+      return this.handleGeneralFlow(ctx, session, lang, usableText);
     }
     if (session.step.startsWith('status_')) {
-      return this.handleStatusFlow(ctx, session, lang, rawText);
+      return this.handleStatusFlow(ctx, session, lang, usableText);
+    }
+
+    // Guard stale sub-step buttons tapped after a step already completed (e.g., double tap)
+    if (cleanInteractive.startsWith('js:')) {
+      await session.save();
+      await this.sendReturnMenuButtons(
+        ctx,
+        lang,
+        msg(
+          lang,
+          'That option was from a previous step. Tap *Main Menu* to start a new request.',
+          'ಈ ಆಯ್ಕೆ ಹಿಂದಿನ ಹಂತದ್ದಾಗಿದೆ. ಹೊಸದಾಗಿ ಪ್ರಾರಂಭಿಸಲು *ಮುಖ್ಯ ಮೆನು* ಒತ್ತಿ.'
+        )
+      );
+      return { handled: true, action: 'stale_interactive_ignored' };
     }
 
     // Free-text fallback (AI Assistant with strict guardrails or exact fallback message)
-    return this.handleAiOrFallback(ctx, session, lang, rawText);
+    return this.handleAiOrFallback(ctx, session, lang, usableText);
   }
 
   async enterMenuOption(ctx, session, lang, option) {
@@ -705,8 +804,7 @@ class JathreBotService {
             sectionTitle: msg(lang, 'Categories', 'ವರ್ಗಗಳು'),
             items: PROBLEM_CATEGORIES.map((c) => ({
               id: `js:probcat:${c.key}`,
-              title: `${c.num}. ${lang === 'kn' ? c.kn : c.en}`.slice(0, 24),
-              description: ''
+              title: `${c.num}. ${lang === 'kn' ? c.kn : (c.listEn || c.en)}`.slice(0, 24)
             })),
             footer: formatMenuFooter(lang)
           }
@@ -769,8 +867,7 @@ class JathreBotService {
             sectionTitle: msg(lang, 'Verified Facilities', 'ದೃಢೀಕೃತ ಸೌಲಭ್ಯಗಳು'),
             items: LOCATION_CATEGORIES.map((c) => ({
               id: `js:loc:${c.key}`,
-              title: `${c.num}. ${lang === 'kn' ? c.kn : c.en}`.slice(0, 24),
-              description: ''
+              title: `${c.num}. ${lang === 'kn' ? c.kn : (c.listEn || c.en)}`.slice(0, 24)
             })),
             footer: formatMenuFooter(lang)
           }
@@ -921,11 +1018,17 @@ class JathreBotService {
     }
 
     if (session.step === 'prob_location_text') {
-      if (!rawText) {
+      const sharedLoc = extractReadableLocation(messagePayload, rawText);
+      if (sharedLoc) {
+        draft.location_text = sharedLoc.text;
+        draft.latitude = sharedLoc.latitude;
+        draft.longitude = sharedLoc.longitude;
+      } else if (!rawText) {
         await this.sendText(ctx, msg(lang, 'Please provide the nearest landmark or location.', 'ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಸ್ಥಳವನ್ನು ತಿಳಿಸಿ.'));
         return { handled: true, action: 'prob_location_retry' };
+      } else {
+        draft.location_text = rawText;
       }
-      draft.location_text = rawText;
       session.draft_data = draft;
       session.step = 'prob_gps_location';
       await session.save();
@@ -943,12 +1046,20 @@ class JathreBotService {
     }
 
     if (session.step === 'prob_gps_location') {
+      if (cleanInteractive && cleanInteractive.startsWith('js:') && cleanInteractive !== 'js:prob:skip_gps') {
+        await this.sendButtons(
+          ctx,
+          msg(lang, 'Please share your WhatsApp Location pin or tap *Skip*:', 'ದಯವಿಟ್ಟು WhatsApp ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ ಅಥವಾ *Skip* ಒತ್ತಿ:'),
+          [{ id: 'js:prob:skip_gps', title: lang === 'kn' ? 'Skip (ಮುಂದುವರಿಸಿ)' : 'Skip' }]
+        );
+        return { handled: true, action: 'prob_gps_reprompt' };
+      }
       const loc = extractLocationFromPayload(messagePayload, rawText);
       if (loc) {
         draft.latitude = loc.latitude;
         draft.longitude = loc.longitude;
         if (!draft.location_text && loc.name) draft.location_text = loc.name;
-      } else if (cleanInteractive !== 'js:prob:skip_gps' && lower !== 'skip' && lower !== 'no') {
+      } else if (cleanInteractive !== 'js:prob:skip_gps' && lower !== 'skip' && lower !== 'no' && rawText) {
         // Accept text fallback as extra landmark note if they typed instead of pinning
         draft.location_text = `${draft.location_text} (${rawText})`.slice(0, 500);
       }
@@ -970,6 +1081,14 @@ class JathreBotService {
     }
 
     if (session.step === 'prob_photo') {
+      if (cleanInteractive && cleanInteractive.startsWith('js:') && cleanInteractive !== 'js:prob:skip_photo') {
+        await this.sendButtons(
+          ctx,
+          msg(lang, 'Please *upload a photo* or tap *Skip*:', 'ದಯವಿಟ್ಟು *ಫೋಟೋ* ಕಳುಹಿಸಿ ಅಥವಾ *Skip* ಒತ್ತಿ:'),
+          [{ id: 'js:prob:skip_photo', title: lang === 'kn' ? 'Skip (ಮುಂದುವರಿಸಿ)' : 'Skip' }]
+        );
+        return { handled: true, action: 'prob_photo_reprompt' };
+      }
       const photoUrl = await this.resolveAndPersistPhoto(ctx, messagePayload);
       if (photoUrl) {
         draft.photo_url = photoUrl;
@@ -1008,8 +1127,8 @@ class JathreBotService {
         language: lang,
         category: draft.category || 'OTHER',
         subcategory: draft.subcategory || '',
-        description: draft.description,
-        locationText: draft.location_text,
+        description: draft.description || draft.subcategory || 'Visitor reported issue',
+        locationText: draft.location_text || '',
         latitude: draft.latitude ?? null,
         longitude: draft.longitude ?? null,
         photoUrl: draft.photo_url || null,
@@ -1071,6 +1190,10 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_item_name') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the item name.', 'ದಯವಿಟ್ಟು ವಸ್ತುವಿನ ಹೆಸರನ್ನು ಟೈಪ್ ಮಾಡಿ.'));
+        return { handled: true, action: 'lf_item_name_retry' };
+      }
       draft.item_name = rawText;
       session.draft_data = draft;
       if (draft.branch === 'LOST') {
@@ -1086,6 +1209,10 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_category') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the item category (e.g., Bag, Mobile, Wallet):', 'ದಯವಿಟ್ಟು ವಸ್ತುವಿನ ವರ್ಗವನ್ನು ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'lf_category_retry' };
+      }
       draft.item_category = rawText;
       session.draft_data = draft;
       session.step = 'lf_colour';
@@ -1095,6 +1222,10 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_colour') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the item colour:', 'ದಯವಿಟ್ಟು ವಸ್ತುವಿನ ಬಣ್ಣವನ್ನು ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'lf_colour_retry' };
+      }
       draft.colour = rawText;
       session.draft_data = draft;
       session.step = 'lf_description';
@@ -1104,6 +1235,10 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_description') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type a short description of the item:', 'ದಯವಿಟ್ಟು ವಸ್ತುವಿನ ಸಂಕ್ಷಿಪ್ತ ವಿವರಣೆಯನ್ನು ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'lf_desc_retry' };
+      }
       draft.description = rawText;
       session.draft_data = draft;
       session.step = 'lf_location';
@@ -1118,7 +1253,17 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_location') {
-      draft.location_text = rawText;
+      const sharedLoc = extractReadableLocation(messagePayload, rawText);
+      if (sharedLoc) {
+        draft.location_text = sharedLoc.text;
+        draft.latitude = sharedLoc.latitude;
+        draft.longitude = sharedLoc.longitude;
+      } else if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the location or share a location pin:', 'ದಯವಿಟ್ಟು ಸ್ಥಳವನ್ನು ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಸ್ಥಳದ ಪಿನ್ ಹಂಚಿಕೊಳ್ಳಿ:'));
+        return { handled: true, action: 'lf_loc_retry' };
+      } else {
+        draft.location_text = rawText;
+      }
       session.draft_data = draft;
       if (draft.branch === 'LOST') {
         session.step = 'lf_time';
@@ -1137,6 +1282,10 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_time') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter the approximate time:', 'ದಯವಿಟ್ಟು ಅಂದಾಜು ಸಮಯವನ್ನು ನಮೂದಿಸಿ:'));
+        return { handled: true, action: 'lf_time_retry' };
+      }
       draft.approx_time = rawText;
       session.draft_data = draft;
       session.step = 'lf_contact';
@@ -1150,6 +1299,14 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_photo') {
+      if (cleanInteractive && cleanInteractive.startsWith('js:') && cleanInteractive !== 'js:lf:skip_photo') {
+        await this.sendButtons(
+          ctx,
+          msg(lang, 'Upload an optional *photo* or tap *Skip*:', 'ಸಾಧ್ಯವಾದರೆ *ಫೋಟೋ* ಕಳುಹಿಸಿ ಅಥವಾ *Skip* ಒತ್ತಿ:'),
+          [{ id: 'js:lf:skip_photo', title: 'Skip' }]
+        );
+        return { handled: true, action: 'lf_photo_reprompt' };
+      }
       const photoUrl = await this.resolveAndPersistPhoto(ctx, messagePayload);
       if (photoUrl) draft.photo_url = photoUrl;
       session.draft_data = draft;
@@ -1180,6 +1337,10 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_handover_location') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter the handover location or counter name:', 'ದಯವಿಟ್ಟು ಹಸ್ತಾಂತರಿಸಿದ ಸ್ಥಳವನ್ನು ನಮೂದಿಸಿ:'));
+        return { handled: true, action: 'lf_handover_loc_retry' };
+      }
       draft.handover_location = rawText;
       return this.finalizeLostFoundTicket(ctx, session, lang, draft);
     }
@@ -1218,6 +1379,8 @@ class JathreBotService {
       subcategory: draft.item_category || draft.item_name || '',
       description: summaryParts,
       locationText: draft.location_text || '',
+      latitude: draft.latitude ?? null,
+      longitude: draft.longitude ?? null,
       photoUrl: draft.photo_url || null,
       metadata: {
         branch: draft.branch,
@@ -1249,10 +1412,14 @@ class JathreBotService {
     return { handled: true, action: 'lf_created', ticket_id: incident.ticket_id };
   }
 
-  async handleMissingPersonFlow(ctx, session, lang, rawText) {
+  async handleMissingPersonFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload) {
     const draft = { ...(session.draft_data || {}) };
 
     if (session.step === 'mp_name') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the *Missing Person\'s Name*:', 'ದಯವಿಟ್ಟು ಕಾಣೆಯಾದ *ವ್ಯಕ್ತಿ / ಮಗುವಿನ ಹೆಸರನ್ನು* ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'mp_name_retry' };
+      }
       draft.missing_person_name = rawText;
       session.draft_data = draft;
       session.step = 'mp_age';
@@ -1262,6 +1429,10 @@ class JathreBotService {
     }
 
     if (session.step === 'mp_age') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter the approximate *age*:', 'ದಯವಿಟ್ಟು ಅಂದಾಜು *ವಯಸ್ಸು* ನಮೂದಿಸಿ:'));
+        return { handled: true, action: 'mp_age_retry' };
+      }
       draft.age = rawText;
       session.draft_data = draft;
       session.step = 'mp_clothing';
@@ -1271,6 +1442,10 @@ class JathreBotService {
     }
 
     if (session.step === 'mp_clothing') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the *clothing description* and details:', 'ದಯವಿಟ್ಟು *ಬಟ್ಟೆಗಳ ವಿವರ* ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'mp_clothing_retry' };
+      }
       draft.clothing = rawText;
       session.draft_data = draft;
       session.step = 'mp_location';
@@ -1280,7 +1455,17 @@ class JathreBotService {
     }
 
     if (session.step === 'mp_location') {
-      draft.last_known_location = rawText;
+      const sharedLoc = extractReadableLocation(messagePayload, rawText);
+      if (sharedLoc) {
+        draft.last_known_location = sharedLoc.text;
+        draft.latitude = sharedLoc.latitude;
+        draft.longitude = sharedLoc.longitude;
+      } else if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please provide the *last known location*:', 'ದಯವಿಟ್ಟು ಕೊನೆಯದಾಗಿ ಕಂಡ *ಸ್ಥಳವನ್ನು* ತಿಳಿಸಿ:'));
+        return { handled: true, action: 'mp_location_retry' };
+      } else {
+        draft.last_known_location = rawText;
+      }
       session.draft_data = draft;
       session.step = 'mp_contact';
       await session.save();
@@ -1289,6 +1474,10 @@ class JathreBotService {
     }
 
     if (session.step === 'mp_contact') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter your *contact phone number*:', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ *ಸಂಪರ್ಕ ದೂರವಾಣಿ ಸಂಖ್ಯೆ* ನಮೂದಿಸಿ:'));
+        return { handled: true, action: 'mp_contact_retry' };
+      }
       draft.reporter_contact = rawText;
       session.draft_data = draft;
 
@@ -1312,6 +1501,8 @@ class JathreBotService {
         subcategory: 'Missing Person / Child',
         description,
         locationText: draft.last_known_location,
+        latitude: draft.latitude ?? null,
+        longitude: draft.longitude ?? null,
         isImmediateDanger: true,
         skipDuplicateCheck: true,
         metadata: {
@@ -1408,11 +1599,15 @@ class JathreBotService {
     return { handled: true, action: 'loc_displayed', count: verifiedLocations.length };
   }
 
-  async handleMedicalFlow(ctx, session, lang, rawText, cleanInteractive) {
+  async handleMedicalFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload) {
     const draft = { ...(session.draft_data || {}) };
     const lower = rawText.toLowerCase();
 
     if (session.step === 'med_type') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the type of medical assistance needed:', 'ದಯವಿಟ್ಟು ಯಾವ ರೀತಿಯ ವೈದ್ಯಕೀಯ ಸಹಾಯ ಬೇಕಾಗಿದೆ ಎಂದು ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'med_type_retry' };
+      }
       draft.assistance_type = rawText;
       session.draft_data = draft;
       session.step = 'med_location';
@@ -1422,7 +1617,17 @@ class JathreBotService {
     }
 
     if (session.step === 'med_location') {
-      draft.location_text = rawText;
+      const sharedLoc = extractReadableLocation(messagePayload, rawText);
+      if (sharedLoc) {
+        draft.location_text = sharedLoc.text;
+        draft.latitude = sharedLoc.latitude;
+        draft.longitude = sharedLoc.longitude;
+      } else if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter your *current location* or share a location pin:', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ *ಪ್ರಸ್ತುತ ಸ್ಥಳವನ್ನು* ತಿಳಿಸಿ:'));
+        return { handled: true, action: 'med_loc_retry' };
+      } else {
+        draft.location_text = rawText;
+      }
       session.draft_data = draft;
       session.step = 'med_landmark';
       await session.save();
@@ -1431,6 +1636,10 @@ class JathreBotService {
     }
 
     if (session.step === 'med_landmark') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter the nearest *landmark*:', 'ದಯವಿಟ್ಟು ಹತ್ತಿರದ *ಗುರುತು* ನಮೂದಿಸಿ:'));
+        return { handled: true, action: 'med_landmark_retry' };
+      }
       draft.landmark = rawText;
       session.draft_data = draft;
       session.step = 'med_emergency';
@@ -1459,6 +1668,8 @@ class JathreBotService {
         subcategory: draft.assistance_type,
         description: `Medical Assistance: ${draft.assistance_type} | Landmark: ${draft.landmark}`,
         locationText: `${draft.location_text} (${draft.landmark})`,
+        latitude: draft.latitude ?? null,
+        longitude: draft.longitude ?? null,
         isImmediateDanger: isEmergency,
         isMedicalEmergency: isEmergency,
         metadata: {
@@ -1506,7 +1717,7 @@ class JathreBotService {
     return { handled: false };
   }
 
-  async handleParkingFlow(ctx, session, lang, rawText, cleanInteractive) {
+  async handleParkingFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload) {
     const draft = { ...(session.draft_data || {}) };
 
     if (session.step === 'park_vehicle') {
@@ -1518,7 +1729,20 @@ class JathreBotService {
         'js:veh:bus': 'Bus / Heavy Vehicle',
         '3': 'Bus / Heavy Vehicle'
       };
-      draft.vehicle_type = vehMap[cleanInteractive] || vehMap[rawText.toLowerCase()] || rawText;
+      const picked = vehMap[cleanInteractive] || vehMap[rawText.toLowerCase()] || rawText;
+      if (!picked) {
+        await this.sendButtons(
+          ctx,
+          msg(lang, 'Please select your *Vehicle Type*:', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ *ವಾಹನದ ಪ್ರಕಾರ* ಆಯ್ಕೆಮಾಡಿ:'),
+          [
+            { id: 'js:veh:two_wheeler', title: lang === 'kn' ? '1. ದ್ವಿಚಕ್ರ' : '1. Two-wheeler' },
+            { id: 'js:veh:car', title: lang === 'kn' ? '2. ಕಾರು' : '2. Car' },
+            { id: 'js:veh:bus', title: lang === 'kn' ? '3. ಬಸ್/ಭಾರಿ' : '3. Bus / Heavy' }
+          ]
+        );
+        return { handled: true, action: 'park_vehicle_retry' };
+      }
+      draft.vehicle_type = picked;
       session.draft_data = draft;
       session.step = 'park_location';
       await session.save();
@@ -1527,7 +1751,17 @@ class JathreBotService {
     }
 
     if (session.step === 'park_location') {
-      draft.current_location = rawText;
+      const sharedLoc = extractReadableLocation(messagePayload, rawText);
+      if (sharedLoc) {
+        draft.current_location = sharedLoc.text;
+        draft.latitude = sharedLoc.latitude;
+        draft.longitude = sharedLoc.longitude;
+      } else if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please enter your *current location / approaching road*:', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ *ಪ್ರಸ್ತುತ ಸ್ಥಳ / ರಸ್ತೆ* ತಿಳಿಸಿ:'));
+        return { handled: true, action: 'park_location_retry' };
+      } else {
+        draft.current_location = rawText;
+      }
       session.draft_data = draft;
       session.step = 'park_need';
       await session.save();
@@ -1536,6 +1770,10 @@ class JathreBotService {
     }
 
     if (session.step === 'park_need') {
+      if (!rawText) {
+        await this.sendText(ctx, msg(lang, 'Please type the parking assistance you need:', 'ದಯವಿಟ್ಟು ಬೇಕಾದ ಪಾರ್ಕಿಂಗ್ ಸಹಾಯವನ್ನು ಟೈಪ್ ಮಾಡಿ:'));
+        return { handled: true, action: 'park_need_retry' };
+      }
       draft.assistance_need = rawText;
       const verifiedParking = await JathreLocation.find({
         user_id: ctx.userId,
@@ -1556,6 +1794,8 @@ class JathreBotService {
           subcategory: draft.vehicle_type,
           description: `Parking Enquiry (${draft.vehicle_type}): ${draft.assistance_need}`,
           locationText: draft.current_location,
+          latitude: draft.latitude ?? null,
+          longitude: draft.longitude ?? null,
           metadata: draft
         });
         await this.triggerHumanHandover(ctx, session, {
@@ -1632,7 +1872,8 @@ class JathreBotService {
   }
 
   async handleStatusFlow(ctx, session, lang, rawText) {
-    const cleanId = rawText.trim().toUpperCase();
+    const match = String(rawText || '').toUpperCase().match(/JSH-\d{8}-\d{4,}/);
+    const cleanId = match ? match[0] : rawText.trim().toUpperCase();
     if (!/^JSH-\d{8}-\d{4,}$/.test(cleanId)) {
       session.invalid_attempts = (session.invalid_attempts || 0) + 1;
       if (session.invalid_attempts >= 3) {
