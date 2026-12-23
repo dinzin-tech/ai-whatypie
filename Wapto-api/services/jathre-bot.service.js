@@ -226,6 +226,12 @@ class JathreBotService {
           title: String(b.title || `Option ${idx + 1}`).trim().slice(0, 20) || `Opt ${idx + 1}`
         }));
     }
+    if (out.interactiveType === 'cta_url' && out.buttonParams) {
+      out.buttonParams = {
+        display_text: String(out.buttonParams.display_text || 'Open Jathre Portal').trim().slice(0, 20) || 'Open Jathre Portal',
+        url: String(out.buttonParams.url || '').trim()
+      };
+    }
     if (out.interactiveType === 'list' && out.listParams) {
       const items = Array.isArray(out.listParams.items) ? out.listParams.items.slice(0, 10) : [];
       out.listParams = {
@@ -258,9 +264,13 @@ class JathreBotService {
       ? this.sanitizeInteractivePayload(rawBase)
       : rawBase;
 
+    const isCtaUrl =
+      base.interactiveType === 'cta_url' &&
+      /^https?:\/\//i.test(String(base.buttonParams?.url || ''));
+
     const usePlainNumberedWebMode =
       base.providerType === 'baileys' ||
-      ctx.messagingMode !== 'interactive' ||
+      (!isCtaUrl && ctx.messagingMode !== 'interactive') ||
       String(base.messageText || '').length > 1000;
 
     // WhatsApp Web / Baileys compatible mode (or interactive bodies > 1024 chars): send clean numbered text instead of interactive widgets
@@ -331,6 +341,9 @@ class JathreBotService {
           );
         }
       }
+    } else if (payload.interactiveType === 'cta_url' && payload.buttonParams?.url) {
+      const label = String(payload.buttonParams.display_text || 'Open Portal').trim();
+      parts.push(`🔗 *${label}*\n${payload.buttonParams.url}`);
     } else if (payload.interactiveType === 'list' && Array.isArray(payload.listParams?.items)) {
       if (!mainText) {
         parts.push(payload.listParams.items.map((item) => item.title).join('\n'));
@@ -363,49 +376,56 @@ class JathreBotService {
     });
   }
 
-  async sendLanguagePrompt(ctx, preferredWelcomeLang = 'en') {
-    const baseWelcome = preferredWelcomeLang === 'kn' ? WELCOME_MESSAGES.kn : WELCOME_MESSAGES.en;
+  async sendPortalCtaButton(ctx, lang = 'en') {
+    const normalizedLang = lang === 'kn' ? 'kn' : 'en';
     const portalUrl = jathreConfigService.buildPublicPortalUrl({
       phone: ctx.visitorPhone,
-      lang: preferredWelcomeLang,
+      lang: normalizedLang,
       config: ctx.cfgDoc
     });
-    const portalLine = portalUrl
-      ? (preferredWelcomeLang === 'kn'
-        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್ ಸಹಾಯ ಪೋರ್ಟಲ್ (ಸುಲಭ ಫಾರ್ಮ್, ನಕ್ಷೆ ಮತ್ತು ಟಿಕೆಟ್ ಸ್ಥಿತಿ):*\n${portalUrl}`
-        : `\n\n🌐 *Open Web Help Portal (Easy Forms, Map & Tracker):*\n${portalUrl}`)
-      : '';
+    if (!portalUrl) return null;
+
+    const bodyText = normalizedLang === 'kn'
+      ? '🌐 *ಜಾತ್ರೆ ಸಹಾಯಕ ವೆಬ್ ಪೋರ್ಟಲ್*\n\nಸುಲಭ ದೂರು ಫಾರ್ಮ್, ಲೈವ್ ನಕ್ಷೆ, ಫೋಟೋ ಅಪ್‌ಲೋಡ್ ಮತ್ತು ದೂರಿನ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಲು ಕೆಳಗಿನ ಬಟನ್ ಒತ್ತಿ.'
+      : '🌐 *Jathre Sahayaka Web Portal*\n\nTap the button below to open easy complaint forms, live facility map, photo upload & ticket status.';
+
+    return this.sendSafe(ctx, {
+      messageType: 'interactive',
+      interactiveType: 'cta_url',
+      _lang: normalizedLang,
+      messageText: bodyText,
+      footerText: 'Powered by WhatyPie',
+      buttonParams: {
+        display_text: normalizedLang === 'kn' ? 'ಪೋರ್ಟಲ್ ತೆರೆಯಿರಿ' : 'Open Jathre Portal',
+        url: portalUrl
+      }
+    });
+  }
+
+  async sendLanguagePrompt(ctx, preferredWelcomeLang = 'en') {
+    const baseWelcome = preferredWelcomeLang === 'kn' ? WELCOME_MESSAGES.kn : WELCOME_MESSAGES.en;
     await this.sendButtons(
       ctx,
-      `${baseWelcome}${portalLine}`,
+      baseWelcome,
       [
         { id: 'js:lang:kn', title: '1. ಕನ್ನಡ' },
         { id: 'js:lang:en', title: '2. English' }
       ],
-      'Jathre Sahayaka – Powered by WhatyPie',
+      'Powered by WhatyPie',
       preferredWelcomeLang
     );
+    await this.sendPortalCtaButton(ctx, preferredWelcomeLang);
   }
 
   async sendMainMenu(ctx, lang) {
     const items = MAIN_MENU_LIST_ITEMS[lang] || MAIN_MENU_LIST_ITEMS.en;
-    const baseBody = MAIN_MENU_TEXT[lang] || MAIN_MENU_TEXT.en;
-    const portalUrl = jathreConfigService.buildPublicPortalUrl({
-      phone: ctx.visitorPhone,
-      lang,
-      config: ctx.cfgDoc
-    });
-    const portalLine = portalUrl
-      ? (lang === 'kn'
-        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ ತೆರೆಯಿರಿ (ಫಾರ್ಮ್, ನಕ್ಷೆ ಮತ್ತು ಟಿಕೆಟ್ ಪರಿಶೀಲನೆ):*\n${portalUrl}`
-        : `\n\n🌐 *Open Interactive Website View (Forms, Map & Tracker):*\n${portalUrl}`)
-      : '';
-    const bodyText = `${baseBody}${portalLine}`;
+    const bodyText = MAIN_MENU_TEXT[lang] || MAIN_MENU_TEXT.en;
     await this.sendSafe(ctx, {
       messageType: 'interactive',
       interactiveType: 'list',
       _lang: lang,
       messageText: bodyText,
+      footerText: 'Powered by WhatyPie',
       listParams: {
         header: lang === 'kn' ? 'ಜಾತ್ರೆ ಸಹಾಯಕ ಮೆನು' : 'Jathre Sahayaka Menu',
         body: bodyText,
@@ -416,9 +436,10 @@ class JathreBotService {
           title: String(it.title).slice(0, 24),
           description: String(it.description || '').slice(0, 72)
         })),
-        footer: lang === 'kn' ? 'ಭಾಷೆ ಬದಲಾಯಿಸಲು LANG ಕಳುಹಿಸಿ' : 'Reply LANG anytime to switch language'
+        footer: 'Powered by WhatyPie'
       }
     });
+    await this.sendPortalCtaButton(ctx, lang);
   }
 
   async sendReturnMenuButtons(ctx, lang, text) {

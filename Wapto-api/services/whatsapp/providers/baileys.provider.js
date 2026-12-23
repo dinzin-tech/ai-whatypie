@@ -693,7 +693,10 @@ export default class BaileysProvider extends BaseProvider {
         if (messageType === 'interactive' || messageType === 'catalog') {
             const parts = [];
             if (messageText) parts.push(messageText);
-            if (Array.isArray(params.buttonParams) && params.buttonParams.length > 0 && !/(^|\n)\s*1\.\s+/.test(messageText || '')) {
+            if (params.interactiveType === 'cta_url' && params.buttonParams?.url) {
+                const label = String(params.buttonParams.display_text || 'Open Link').trim();
+                parts.push(`🔗 *${label}*\n${params.buttonParams.url}`);
+            } else if (Array.isArray(params.buttonParams) && params.buttonParams.length > 0 && !/(^|\n)\s*1\.\s+/.test(messageText || '')) {
                 parts.push(params.buttonParams.map((b, i) => (/^\d+\.\s*/.test(String(b.title || '')) ? b.title : `${i + 1}. ${b.title}`)).join('\n'));
             }
             if (Array.isArray(params.listParams?.items) && params.listParams.items.length > 0 && !messageText) {

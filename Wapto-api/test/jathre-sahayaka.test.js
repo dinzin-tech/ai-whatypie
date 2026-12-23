@@ -1355,12 +1355,25 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   });
 
   await h.sendVisitorTurn({ phone: '919800000096', contactId: 'c_portal1', message: 'Hi' });
-  const portalGreeting = h.state.messagesSent.at(-1).messageText;
-  assert.ok(portalGreeting.includes('https://jathre.example.com/jathre?'));
-  assert.ok(portalGreeting.includes('p=919800000096'));
-  assert.ok(portalGreeting.includes('sig='));
+  const portalMsg = h.state.messagesSent.at(-1);
+  assert.strictEqual(portalMsg.messageType, 'interactive');
+  assert.strictEqual(portalMsg.interactiveType, 'cta_url');
+  assert.strictEqual(portalMsg.footerText, 'Powered by WhatyPie');
+  assert.ok(portalMsg.buttonParams?.display_text && portalMsg.buttonParams.display_text.length <= 20);
+  const portalUrl = String(portalMsg.buttonParams?.url || '');
+  assert.ok(portalUrl.includes('https://jathre.example.com/jathre?'));
+  assert.ok(portalUrl.includes('p=919800000096'));
+  assert.ok(portalUrl.includes('sig='));
 
-  const urlMatch = portalGreeting.match(/https:\/\/jathre\.example\.com\/jathre\?([^\s]+)/);
+  // Select Kannada and verify Kannada CTA URL button & footer
+  await h.sendVisitorTurn({ phone: '919800000096', contactId: 'c_portal1', message: '1' });
+  const knPortalMsg = h.state.messagesSent.at(-1);
+  assert.strictEqual(knPortalMsg.interactiveType, 'cta_url');
+  assert.strictEqual(knPortalMsg.footerText, 'Powered by WhatyPie');
+  assert.ok(String(knPortalMsg.buttonParams?.url || '').includes('lang=kn'));
+  assert.ok(knPortalMsg.buttonParams?.display_text && knPortalMsg.buttonParams.display_text.length <= 20);
+
+  const urlMatch = portalUrl.match(/https:\/\/jathre\.example\.com\/jathre\?([^\s]+)/);
   assert.ok(urlMatch);
   const parsedQs = new URLSearchParams(urlMatch[1]);
 
@@ -1448,9 +1461,17 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   // Kannada-only isolation check on full Missing Person flow + photo ticket flow
   await h.sendVisitorTurn({ phone: '919800000097', contactId: 'c_kn_only', message: 'ನಮಸ್ಕಾರ' });
   await h.sendVisitorTurn({ phone: '919800000097', contactId: 'c_kn_only', message: '1' }); // Kannada
-  const knMenu = h.state.messagesSent.at(-1).messageText;
+  const knMenu = h.state.messagesSent.at(-2).messageText;
+  const knCta = h.state.messagesSent.at(-1);
   assert.ok(knMenu.includes('ನಿಮಗೆ ಯಾವ ಸಹಾಯ ಬೇಕಾಗಿದೆ?'));
   assert.ok(!knMenu.includes('How can we help you today?'));
+  assert.strictEqual(knCta.interactiveType, 'cta_url');
+  assert.strictEqual(knCta.footerText, 'Powered by WhatyPie');
+  const builtCta = BusinessAPIProvider.prototype.buildInteractiveObject(knCta);
+  assert.strictEqual(builtCta.type, 'cta_url');
+  assert.strictEqual(builtCta.action?.name, 'cta_url');
+  assert.strictEqual(builtCta.footer?.text, 'Powered by WhatyPie');
+  assert.ok(String(builtCta.action?.parameters?.url || '').includes('lang=kn'));
   await h.sendVisitorTurn({ phone: '919800000097', contactId: 'c_kn_only', message: '3' }); // Missing person
   const knMpPrompt = h.state.messagesSent.at(-1).messageText;
   assert.ok(!knMpPrompt.includes('Do not wait for a WhatsApp response'), 'Kannada prompt must stay Kannada only');
