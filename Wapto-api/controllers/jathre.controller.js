@@ -1209,14 +1209,14 @@ export const upsertAccessAccount = async (req, res) => {
     let user = await User.findOne({ email: normalizedEmail }).populate('role_id', 'name');
     if (user) {
       const existingRoleName = String(user.role_id?.name || '').toLowerCase();
-      const isExistingAdminAccount =
+      const isPrimaryAdminAccount =
         !user.deleted_at && (
           String(user._id) === String(ownerId) ||
           existingRoleName === 'super_admin' ||
-          existingRoleName === 'user'
+          (existingRoleName === 'user' && !user.created_by)
         );
 
-      if (isExistingAdminAccount && deskUpper !== 'ADMIN') {
+      if (isPrimaryAdminAccount && deskUpper !== 'ADMIN') {
         return res.status(400).json({
           success: false,
           message: `Cannot convert admin account (${normalizedEmail}) to ${deskUpper}. Please create a separate email (e.g. volunteer@jathre.local) for volunteer or officer logins.`
@@ -1280,7 +1280,11 @@ export const upsertAccessAccount = async (req, res) => {
       user.role_key = spec.roleKey;
       if (deskUpper === 'ADMIN') {
         user.team_id = null;
-        user.created_by = null;
+        const isPrimarySelfOrSuper =
+          !ownerId ||
+          String(user._id) === String(ownerId) ||
+          existingRoleName === 'super_admin';
+        user.created_by = isPrimarySelfOrSuper ? null : ownerId;
         if (existingRoleName !== 'super_admin' && userRole?._id) {
           user.role_id = userRole._id;
         }
@@ -1311,7 +1315,7 @@ export const upsertAccessAccount = async (req, res) => {
         role_id: deskUpper === 'ADMIN' ? (userRole?._id || agentRole._id) : agentRole._id,
         role_key: spec.roleKey,
         team_id: deskUpper === 'ADMIN' ? null : (team?._id || null),
-        created_by: deskUpper === 'ADMIN' ? null : ownerId,
+        created_by: ownerId || null,
         email_verified: true,
         is_verified: true,
         status: true

@@ -2,6 +2,14 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { User, Session, ApiKey } from '../models/index.js';
 
+export function resolveWorkspaceOwnerId(user, roleName) {
+  if (roleName === 'agent') return user.created_by;
+  if (roleName === 'user' && user.created_by && String(user.created_by) !== String(user._id)) {
+    return user.created_by;
+  }
+  return user._id;
+}
+
 const extractApiKeyFromRequest = (req) => {
   const headerKey = req.headers['x-api-key'];
   if (headerKey && typeof headerKey === 'string' && headerKey.trim()) {
@@ -51,7 +59,7 @@ export const authenticate = async (req, res, next) => {
       const userObj = user.toObject ? user.toObject() : user;
       userObj.id = user._id.toString();
       userObj.role = user.role_id ? user.role_id.name : null;
-      userObj.owner_id = userObj.role === 'agent' ? user.created_by : user._id;
+      userObj.owner_id = resolveWorkspaceOwnerId(user, userObj.role);
       req.user = userObj;
       req.authType = 'api_key';
 
@@ -105,7 +113,7 @@ export const authenticate = async (req, res, next) => {
     const userObj = user.toObject ? user.toObject() : user;
     userObj.id = user._id.toString();
     userObj.role = user.role_id ? user.role_id.name : null;
-    userObj.owner_id = userObj.role === 'agent' ? user.created_by : user._id;
+    userObj.owner_id = resolveWorkspaceOwnerId(user, userObj.role);
     req.user = userObj;
     req.token = token;
     req.authType = 'jwt';

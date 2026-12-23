@@ -1674,3 +1674,79 @@ test('Jathre portal login provisioning auto-links Volunteer roster & login works
     Setting.findOne = origSettingFindOne;
   }
 });
+
+test('Secondary Jathre Admin inherits owner_id & views all Police + BBMP + General tickets', async () => {
+  const { resolveWorkspaceOwnerId } = await import('../middlewares/auth.js');
+  const { Role, Workspace, WhatsappWaba } = await import('../models/index.js');
+
+  const origRoleFindOne = Role.findOne;
+  const origWsFindOne = Workspace.findOne;
+  const origWabaUpdate = WhatsappWaba.updateMany;
+  const origUserFindOne = User.findOne;
+  const origUserCreate = User.create;
+  const origIncFind = JathreIncident.find;
+  const origIncCount = JathreIncident.countDocuments;
+
+  const primaryOwnerId = '507f1f77bcf86cd799439901';
+  const coAdminId = '507f1f77bcf86cd799439902';
+  let createdAdminPayload = null;
+  try {
+    Role.findOne = (q) => makeQueryMock({ _id: `role_${q.name}`, name: q.name });
+    Workspace.findOne = () => makeQueryMock({ _id: 'ws_1', name: 'Whatypie' });
+    WhatsappWaba.updateMany = async () => ({});
+    User.findOne = () => makeQueryMock(null);
+    User.create = async (d) => {
+      createdAdminPayload = { _id: coAdminId, ...d };
+      return createdAdminPayload;
+    };
+
+    let code = 0;
+    let body = null;
+    await upsertAccessAccount(
+      {
+        user: { id: primaryOwnerId, owner_id: primaryOwnerId, role: 'user' },
+        body: { desk: 'ADMIN', name: 'Nelamangala Admin', email: 'nelamangala@gmail.com', password: 'N123456' }
+      },
+      { status(c) { code = c; return this; }, json(b) { body = b; return this; } }
+    );
+    assert.strictEqual(code, 200);
+    assert.strictEqual(body.data.desk, 'ADMIN');
+    assert.strictEqual(String(createdAdminPayload.created_by), primaryOwnerId);
+    assert.strictEqual(createdAdminPayload.role_key, 'community_admin');
+
+    const resolvedOwner = resolveWorkspaceOwnerId(createdAdminPayload, 'user');
+    assert.strictEqual(String(resolvedOwner), primaryOwnerId);
+
+    // Primary owner resolves to own _id
+    const primaryOwnerResolved = resolveWorkspaceOwnerId({ _id: primaryOwnerId, created_by: null }, 'user');
+    assert.strictEqual(String(primaryOwnerResolved), primaryOwnerId);
+
+    // Verify listIncidents with no department restriction returns all departments for co-admin
+    let capturedFilter = null;
+    JathreIncident.find = (q) => {
+      capturedFilter = q;
+      return makeQueryMock([
+        { ticket_id: 'JSH-20261223-0001', department: 'POLICE', category: 'MISSING_PERSON' },
+        { ticket_id: 'JSH-20261223-0002', department: 'BBMP', category: 'SANITATION' }
+      ]);
+    };
+    JathreIncident.countDocuments = async () => 2;
+    let incBody = null;
+    await listIncidents(
+      { user: { id: coAdminId, owner_id: resolvedOwner, role: 'user', role_key: 'community_admin' }, query: {} },
+      { status() { return this; }, json(b) { incBody = b; return this; } }
+    );
+    assert.strictEqual(incBody.success, true);
+    assert.strictEqual(incBody.data.length, 2);
+    assert.strictEqual(String(capturedFilter.user_id), primaryOwnerId);
+    assert.strictEqual(capturedFilter.department, undefined);
+  } finally {
+    Role.findOne = origRoleFindOne;
+    Workspace.findOne = origWsFindOne;
+    WhatsappWaba.updateMany = origWabaUpdate;
+    User.findOne = origUserFindOne;
+    User.create = origUserCreate;
+    JathreIncident.find = origIncFind;
+    JathreIncident.countDocuments = origIncCount;
+  }
+});

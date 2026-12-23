@@ -114,15 +114,22 @@ async function main() {
       teamId = team._id;
     }
 
-    let user = await User.findOne({ email, deleted_at: null });
+    let user = await User.findOne({ email });
     if (user) {
+      const isPrimaryOwnerOrSuper =
+        targetRoleName === 'super_admin' ||
+        !ownerId ||
+        String(user._id) === String(ownerId);
       user.role_id = roleDoc._id;
       user.role_key = roleKeyMap[desk];
       user.team_id = teamId || null;
-      user.created_by = targetRoleName === 'agent' && ownerId ? ownerId : null;
+      user.created_by = targetRoleName === 'agent'
+        ? (ownerId || null)
+        : (isPrimaryOwnerOrSuper ? null : ownerId);
       if (name) user.name = name;
       if (password) user.password = await bcrypt.hash(password, 10);
       user.status = true;
+      user.deleted_at = null;
       user.email_verified = true;
       user.is_verified = true;
       await user.save();
@@ -139,7 +146,7 @@ async function main() {
         role_id: roleDoc._id,
         role_key: roleKeyMap[desk],
         team_id: teamId,
-        created_by: targetRoleName === 'agent' ? ownerId : null,
+        created_by: targetRoleName === 'super_admin' ? null : (ownerId || null),
         email_verified: true,
         is_verified: true,
         status: true
