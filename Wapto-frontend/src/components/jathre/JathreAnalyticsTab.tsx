@@ -42,8 +42,8 @@ export default function JathreAnalyticsTab({ departmentScope = null }: { departm
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="rounded-xl border border-emerald-200 bg-white p-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+        <div className="rounded-xl border border-emerald-200 bg-white p-3.5 sm:p-4 overflow-hidden">
           <h4 className="text-sm font-bold text-slate-900 mb-3">Reports by Category</h4>
           {byCategory.length === 0 ? (
             <div className="h-56 flex items-center justify-center text-xs text-slate-400">No incident data yet</div>
@@ -61,7 +61,7 @@ export default function JathreAnalyticsTab({ departmentScope = null }: { departm
           )}
         </div>
 
-        <div className="rounded-xl border border-emerald-200 bg-white p-4">
+        <div className="rounded-xl border border-emerald-200 bg-white p-3.5 sm:p-4 overflow-hidden">
           <h4 className="text-sm font-bold text-slate-900 mb-3">Reports by Hour (IST)</h4>
           {byHour.length === 0 ? (
             <div className="h-56 flex items-center justify-center text-xs text-slate-400">No hourly data yet</div>
@@ -80,8 +80,8 @@ export default function JathreAnalyticsTab({ departmentScope = null }: { departm
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="rounded-xl border border-emerald-200 bg-white p-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+        <div className="rounded-xl border border-emerald-200 bg-white p-3.5 sm:p-4 overflow-hidden">
           <h4 className="text-sm font-bold text-slate-900 mb-3">Pending vs Resolved</h4>
           <Chart
             type="donut"
@@ -94,7 +94,7 @@ export default function JathreAnalyticsTab({ departmentScope = null }: { departm
           />
         </div>
 
-        <div className="rounded-xl border border-emerald-200 bg-white p-4">
+        <div className="rounded-xl border border-emerald-200 bg-white p-3.5 sm:p-4 overflow-hidden">
           <h4 className="text-sm font-bold text-slate-900 mb-3">Top Incident Locations</h4>
           {byLocation.length === 0 ? (
             <p className="text-xs text-slate-400 py-8 text-center">No location data recorded yet.</p>

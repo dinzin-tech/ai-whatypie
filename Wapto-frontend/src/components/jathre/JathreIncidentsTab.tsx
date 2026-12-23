@@ -150,32 +150,32 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-emerald-200 bg-white p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[220px]">
+      <div className="rounded-xl border border-emerald-200 bg-white p-3 sm:p-4 shadow-xs space-y-2.5 sm:space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="relative flex-1 min-w-0">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={filters.search}
               onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
               placeholder="Search Ticket ID (JSH-...), location, or keyword..."
-              className="w-full pl-9 pr-3 py-2 text-sm border border-emerald-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+              className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm border border-emerald-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between sm:justify-end gap-2">
             <div className="inline-flex rounded-lg border border-emerald-200 p-0.5 bg-emerald-50/40">
               <button
                 type="button"
                 onClick={() => setViewMode("table")}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 ${viewMode === "table" ? "bg-emerald-600 text-white" : "text-slate-700"}`}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1 ${viewMode === "table" ? "bg-emerald-600 text-white" : "text-slate-700"}`}
               >
-                <List size={14} /> Table
+                <List size={14} /> Cards / List
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode("kanban")}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 ${viewMode === "kanban" ? "bg-emerald-600 text-white" : "text-slate-700"}`}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1 ${viewMode === "kanban" ? "bg-emerald-600 text-white" : "text-slate-700"}`}
               >
                 <Kanban size={14} /> Kanban
               </button>
@@ -183,19 +183,19 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
-              className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1.5"
+              className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1 shrink-0"
             >
               <Plus size={14} /> Log Incident
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {!departmentScope && (
             <select
               value={filters.department}
               onChange={(e) => setFilters((f) => ({ ...f, department: e.target.value }))}
-              className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white font-semibold text-emerald-900"
+              className="w-full min-w-0 px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white font-semibold text-emerald-900"
             >
               <option value="">All Departments</option>
               {JATHRE_DEPARTMENTS.map((d) => (
@@ -207,7 +207,7 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
           <select
             value={filters.category}
             onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value }))}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full min-w-0 px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           >
             <option value="">All Categories</option>
             {JATHRE_CATEGORIES.map((c) => (
@@ -218,7 +218,7 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
           <select
             value={filters.priority}
             onChange={(e) => setFilters((f) => ({ ...f, priority: e.target.value }))}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full min-w-0 px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           >
             <option value="">All Priorities</option>
             {JATHRE_PRIORITIES.map((p) => (
@@ -229,7 +229,7 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
           <select
             value={filters.status}
             onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full min-w-0 px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           >
             <option value="">All Statuses</option>
             {JATHRE_STATUSES.map((s) => (
@@ -241,13 +241,13 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
             type="date"
             value={filters.start_date}
             onChange={(e) => setFilters((f) => ({ ...f, start_date: e.target.value }))}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full min-w-0 px-2 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           />
           <input
             type="date"
             value={filters.end_date}
             onChange={(e) => setFilters((f) => ({ ...f, end_date: e.target.value }))}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full min-w-0 px-2 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           />
         </div>
       </div>
@@ -394,11 +394,11 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3 overflow-x-auto pb-2">
+        <div className="flex md:grid md:grid-cols-3 xl:grid-cols-5 gap-3 overflow-x-auto snap-x snap-mandatory pb-2">
           {["NEW", "ASSIGNED", "IN_PROGRESS", "ESCALATED", "RESOLVED"].map((colStatus) => {
             const colItems = incidents.filter((i: any) => i.status === colStatus);
             return (
-              <div key={colStatus} className="rounded-xl border border-emerald-200 bg-white flex flex-col min-h-[320px]">
+              <div key={colStatus} className="min-w-[80vw] sm:min-w-[270px] md:min-w-0 snap-start rounded-xl border border-emerald-200 bg-white flex flex-col min-h-[280px] md:min-h-[320px]">
                 <div className="px-3 py-2.5 border-b border-emerald-100 bg-emerald-50/70 flex items-center justify-between">
                   <span className="text-xs font-bold text-emerald-950">{colStatus}</span>
                   <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-white text-emerald-800 border border-emerald-200">
@@ -436,9 +436,9 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
       )}
 
       {selectedTicketId && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-6">
-          <div className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
-            <div className="sticky top-0 bg-emerald-700 text-white px-5 py-4 flex items-center justify-between rounded-t-2xl">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-6">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl border border-emerald-200 shadow-xl w-full max-w-3xl max-h-[92dvh] sm:max-h-[90vh] overflow-y-auto">
+            <div className="sticky top-0 z-10 bg-emerald-700 text-white px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between rounded-t-2xl">
               <div>
                 <h3 className="text-base font-bold font-mono">{detailIncident?.ticket_id || "Loading Ticket..."}</h3>
                 <p className="text-xs text-emerald-100">
@@ -639,8 +639,8 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
       )}
 
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <form onSubmit={handleCreate} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg p-5 space-y-3">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form onSubmit={handleCreate} className="bg-white rounded-t-2xl sm:rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg max-h-[92dvh] overflow-y-auto p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-emerald-950">Log Incident Manually</h3>
               <button type="button" onClick={() => setShowCreateModal(false)}><X size={18} /></button>

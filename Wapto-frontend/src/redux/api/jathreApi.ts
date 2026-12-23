@@ -93,7 +93,7 @@ export const jathreApi = baseApi
       }),
       upsertJathreAccessAccount: builder.mutation<any, Record<string, any>>({
         query: (body) => ({ url: "/jathre/access-accounts", method: "POST", body }),
-        invalidatesTags: ["JathreConfig"],
+        invalidatesTags: ["JathreConfig", "JathreVolunteers", "JathreOverview"],
       }),
       checkJathreStorageBucket: builder.mutation<any, void>({
         query: () => ({ url: "/jathre/storage/check", method: "POST" }),

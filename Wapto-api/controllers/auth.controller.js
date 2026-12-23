@@ -366,7 +366,10 @@ export const login = async (req, res) => {
       });
     }
 
-    if (role_id && user.role_id?._id.toString() !== role_id) {
+    const isJathreDeskAccount = ['police', 'bbmp', 'nagarasabha', 'jathre_volunteer', 'community_admin'].includes(
+      String(user.role_key || '').toLowerCase()
+    );
+    if (role_id && !isJathreDeskAccount && user.role_id?._id.toString() !== role_id) {
       return res.status(401).json({
         success: false,
         message: 'You are not authorized to login with this role'

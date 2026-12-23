@@ -1136,10 +1136,20 @@ export const listAccessAccounts = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Only workspace admin can view access accounts' });
     }
     const userId = getWorkspaceOwnerId(req);
-    const users = await User.find({
-      $or: [{ _id: userId }, { created_by: userId }],
-      deleted_at: null
-    })
+    const query = req.user?.role === 'super_admin'
+      ? {
+          $or: [
+            { _id: userId },
+            { created_by: userId },
+            { role_key: { $in: ['police', 'bbmp', 'nagarasabha', 'jathre_volunteer', 'community_admin'] } }
+          ],
+          deleted_at: null
+        }
+      : {
+          $or: [{ _id: userId }, { created_by: userId }],
+          deleted_at: null
+        };
+    const users = await User.find(query)
       .select('name email phone role_id role_key status last_login created_at')
       .populate('role_id', 'name')
       .sort({ created_at: -1 })
@@ -1196,13 +1206,15 @@ export const upsertAccessAccount = async (req, res) => {
       return res.status(500).json({ success: false, message: 'agent role not found in database' });
     }
 
-    let user = await User.findOne({ email: normalizedEmail, deleted_at: null }).populate('role_id', 'name');
+    let user = await User.findOne({ email: normalizedEmail }).populate('role_id', 'name');
     if (user) {
       const existingRoleName = String(user.role_id?.name || '').toLowerCase();
       const isExistingAdminAccount =
-        String(user._id) === String(ownerId) ||
-        existingRoleName === 'super_admin' ||
-        existingRoleName === 'user';
+        !user.deleted_at && (
+          String(user._id) === String(ownerId) ||
+          existingRoleName === 'super_admin' ||
+          existingRoleName === 'user'
+        );
 
       if (isExistingAdminAccount && deskUpper !== 'ADMIN') {
         return res.status(400).json({
@@ -1211,8 +1223,9 @@ export const upsertAccessAccount = async (req, res) => {
         });
       }
 
-      // Allow linking unassigned accounts or super_admin reassignments; prevent hijacking another workspace's user
+      // Allow linking unassigned, soft-deleted, or super_admin reassignments; prevent hijacking another active workspace's user
       const belongsHere =
+        Boolean(user.deleted_at) ||
         !user.created_by ||
         req.user?.role === 'super_admin' ||
         String(user._id) === String(ownerId) ||
@@ -1281,6 +1294,7 @@ export const upsertAccessAccount = async (req, res) => {
         user.password = await bcrypt.hash(String(password), 10);
       }
       user.status = true;
+      user.deleted_at = null;
       user.email_verified = true;
       user.is_verified = true;
       await user.save();
@@ -1304,12 +1318,51 @@ export const upsertAccessAccount = async (req, res) => {
       });
     }
 
+    // For Volunteer portal logins, also ensure a matching Volunteer roster record exists so it appears in Volunteers & assignment lists
+    if (deskUpper === 'VOLUNTEER' && user?._id) {
+      try {
+        const volPhone = (phone && String(phone).trim()) || normalizedEmail;
+        const existingVol = await JathreVolunteer.findOne({
+          user_id: ownerId,
+          deleted_at: null,
+          $or: [
+            { linked_user_id: user._id },
+            ...(phone ? [{ phone: String(phone).trim() }] : [])
+          ]
+        });
+        if (existingVol) {
+          existingVol.name = String(name).trim();
+          existingVol.linked_user_id = user._id;
+          existingVol.active = true;
+          await existingVol.save();
+        } else {
+          const count = await JathreVolunteer.countDocuments({ user_id: ownerId });
+          await JathreVolunteer.create({
+            volunteer_id: `VOL-${String(count + 1).padStart(3, '0')}`,
+            user_id: ownerId,
+            linked_user_id: user._id,
+            name: String(name).trim(),
+            phone: volPhone,
+            team: 'General Support Team',
+            role: 'Portal Volunteer',
+            availability: 'available',
+            active: true,
+            notes: `Portal login: ${user.email}`
+          });
+        }
+      } catch (volErr) {
+        console.warn('[Jathre] Auto-link volunteer roster warning:', volErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       data: {
         _id: user._id,
         name: user.name,
         email: user.email,
+        role: deskUpper === 'ADMIN' ? 'user' : 'agent',
+        login_workspace_tab: deskUpper === 'ADMIN' ? 'User' : 'Agent',
         role_key: user.role_key,
         desk: deskUpper,
         team: spec.teamName,

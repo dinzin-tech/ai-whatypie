@@ -22,7 +22,7 @@ export default function JathreVolunteersTab() {
   const { data, isLoading } = useGetJathreVolunteersQuery(teamFilter ? { team: teamFilter } : {});
   const [createVolunteer, { isLoading: creating }] = useCreateJathreVolunteerMutation();
   const [updateVolunteer, { isLoading: updating }] = useUpdateJathreVolunteerMutation();
-  const { data: accessRes } = useGetJathreAccessAccountsQuery(undefined, { skip: !canProvisionLogins });
+  const { data: accessRes, refetch: refetchAccess } = useGetJathreAccessAccountsQuery(undefined, { skip: !canProvisionLogins });
   const [upsertAccess, { isLoading: savingAccess }] = useUpsertJathreAccessAccountMutation();
 
   const volunteers = data?.data || [];
@@ -104,8 +104,9 @@ export default function JathreVolunteersTab() {
     e.preventDefault();
     try {
       const res = await upsertAccess(accessForm).unwrap();
+      await refetchAccess().catch(() => {});
       toast.success(
-        `Login ready: ${res?.data?.email} (${res?.data?.desk}${res?.data?.workspace_name ? ` • Workspace: ${res.data.workspace_name}` : ""})`
+        `Login ready: ${res?.data?.email} (${res?.data?.desk} • Use "${res?.data?.login_workspace_tab || "Agent"}" tab on Login)`
       );
       setAccessForm({ desk: "VOLUNTEER", name: "", email: "", password: "", phone: "" });
       setAccessModalOpen(false);
@@ -116,12 +117,12 @@ export default function JathreVolunteersTab() {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-emerald-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-xl border border-emerald-200 bg-white p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-wrap">
           <select
             value={teamFilter}
             onChange={(e) => setTeamFilter(e.target.value)}
-            className="px-3 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full sm:w-auto px-3 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           >
             <option value="">All 7 Volunteer Teams</option>
             {JATHRE_TEAMS.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -130,20 +131,20 @@ export default function JathreVolunteersTab() {
             Round-robin assignment selects only Active + Available volunteers.
           </span>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
           {canProvisionLogins && (
             <button
               type="button"
               onClick={() => setAccessModalOpen(true)}
-              className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 flex items-center gap-1.5"
+              className="px-3 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 flex items-center justify-center gap-1.5"
             >
-              <KeyRound size={14} /> Assign Volunteer Login
+              <KeyRound size={14} /> Assign Login
             </button>
           )}
           <button
             type="button"
             onClick={openAdd}
-            className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1.5"
+            className="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center justify-center gap-1.5"
           >
             <UserPlus size={14} /> Add Volunteer
           </button>
@@ -280,8 +281,8 @@ export default function JathreVolunteersTab() {
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <form onSubmit={handleSubmit} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-md p-5 space-y-3">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form onSubmit={handleSubmit} className="bg-white rounded-t-2xl sm:rounded-2xl border border-emerald-200 shadow-xl w-full max-w-md max-h-[92dvh] overflow-y-auto p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-emerald-950">{editingVol ? "Edit Volunteer" : "Add Volunteer"}</h3>
               <button type="button" onClick={() => setModalOpen(false)}><X size={18} /></button>
@@ -414,8 +415,8 @@ export default function JathreVolunteersTab() {
       )}
 
       {accessModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveAccess} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-md p-5 space-y-3">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form onSubmit={handleSaveAccess} className="bg-white rounded-t-2xl sm:rounded-2xl border border-emerald-200 shadow-xl w-full max-w-md max-h-[92dvh] overflow-y-auto p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-emerald-950">Create / Assign Portal Login</h3>
               <button type="button" onClick={() => setAccessModalOpen(false)}><X size={18} /></button>

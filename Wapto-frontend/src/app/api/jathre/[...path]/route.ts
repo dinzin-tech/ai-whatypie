@@ -24,6 +24,7 @@ async function proxyRequest(request: NextRequest, context: { params: Promise<{ p
     const init: RequestInit = {
       method,
       headers,
+      cache: "no-store",
     };
 
     if (!["GET", "HEAD"].includes(method)) {

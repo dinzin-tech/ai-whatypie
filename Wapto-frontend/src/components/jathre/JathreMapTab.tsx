@@ -224,19 +224,19 @@ export default function JathreMapTab({
         onEditLocation={isAdminEditor ? handleEditLocation : undefined}
       />
 
-      <div className="flex flex-wrap gap-4 text-xs text-slate-600 px-1">
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-600 px-1">
         <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-red-500 inline-block" /> High / Critical Incident</span>
         <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-500 inline-block" /> Standard Incident</span>
         <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-500 inline-block" /> Verified Facility (Live on WhatsApp)</span>
         {isAdminEditor && (
           <span className="inline-flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-500 inline-block" /> Unverified Draft Facility</span>
         )}
-        <span className="ml-auto font-medium text-slate-700">{incidents.length} geocoded incidents • {facilityLocations.length} map points</span>
+        <span className="w-full sm:w-auto sm:ml-auto font-medium text-slate-700">{incidents.length} geocoded incidents • {facilityLocations.length} map points</span>
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveLocation} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg p-5 space-y-3 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form onSubmit={handleSaveLocation} className="bg-white rounded-t-2xl sm:rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-emerald-950">
                 {editingLoc ? "Update Map Facility Point" : "Add Map Facility Point"}

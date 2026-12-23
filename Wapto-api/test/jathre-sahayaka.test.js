@@ -1566,3 +1566,111 @@ test('Volunteer agent passes workspace read and multi-slug checkPermission clean
     TeamPermission.exists = origTeamExists;
   }
 });
+
+test('Jathre portal login provisioning auto-links Volunteer roster & login works across User/Agent toggle', async () => {
+  const { Role, Team, Permission, TeamPermission, Workspace, WhatsappWaba, Session, Setting } = await import('../models/index.js');
+  const { login } = await import('../controllers/auth.controller.js');
+  const bcrypt = (await import('bcryptjs')).default;
+
+  const origRoleFindOne = Role.findOne;
+  const origTeamFindOne = Team.findOne;
+  const origPermFind = Permission.find;
+  const origTpUpsert = TeamPermission.findOneAndUpdate;
+  const origWsFindOne = Workspace.findOne;
+  const origWabaUpdate = WhatsappWaba.updateMany;
+  const origUserFindOne = User.findOne;
+  const origUserCreate = User.create;
+  const origUserFindByIdUpdate = User.findByIdAndUpdate;
+  const origVolFindOne = JathreVolunteer.findOne;
+  const origVolCount = JathreVolunteer.countDocuments;
+  const origVolCreate = JathreVolunteer.create;
+  const origSessionFind = Session.find;
+  const origSessionCreate = Session.create;
+  const origSettingFindOne = Setting.findOne;
+
+  let createdUserDoc = null;
+  let createdVolDoc = null;
+
+  try {
+    Role.findOne = (q) => makeQueryMock({ _id: `role_${q.name}`, name: q.name });
+    Team.findOne = () => makeQueryMock({ _id: 'team_vol_1', name: 'Jathre Volunteer (Dashboard + Chat)' });
+    Permission.find = () => makeQueryMock([{ _id: 'perm_1', slug: 'manage.conversations' }]);
+    TeamPermission.findOneAndUpdate = async () => ({});
+    Workspace.findOne = () => makeQueryMock({ _id: 'ws_1', name: 'Whatypie' });
+    WhatsappWaba.updateMany = async () => ({});
+    User.findOne = () => makeQueryMock(null);
+    User.create = async (d) => {
+      createdUserDoc = { _id: 'user_nela_1', ...d };
+      return createdUserDoc;
+    };
+    JathreVolunteer.findOne = async () => null;
+    JathreVolunteer.countDocuments = async () => 0;
+    JathreVolunteer.create = async (d) => {
+      createdVolDoc = { _id: 'vol_nela_1', ...d };
+      return createdVolDoc;
+    };
+
+    let provStatus = 0;
+    let provBody = null;
+    await upsertAccessAccount(
+      {
+        user: { id: 'owner_1', owner_id: 'owner_1', role: 'user' },
+        body: { desk: 'VOLUNTEER', name: 'Nelamangala Vol', email: 'nelamangala@gmail.com', password: 'N123456' }
+      },
+      { status(c) { provStatus = c; return this; }, json(b) { provBody = b; return this; } }
+    );
+    assert.strictEqual(provStatus, 200);
+    assert.strictEqual(provBody.data.email, 'nelamangala@gmail.com');
+    assert.strictEqual(provBody.data.role, 'agent');
+    assert.strictEqual(provBody.data.login_workspace_tab, 'Agent');
+    assert.ok(createdVolDoc && createdVolDoc.linked_user_id === 'user_nela_1');
+
+    // Now test login with User-tab role_id submitted by mistake on a Jathre desk account
+    const hash = await bcrypt.hash('N123456', 10);
+    User.findOne = () => makeQueryMock({
+      _id: 'user_nela_1',
+      name: 'Nelamangala Vol',
+      email: 'nelamangala@gmail.com',
+      password: hash,
+      role_id: { _id: 'role_agent', name: 'agent' },
+      role_key: 'jathre_volunteer',
+      status: true,
+      is_phoneno_hide: false
+    });
+    Session.find = () => makeQueryMock([]);
+    Session.create = async (d) => ({ _id: 'sess_1', ...d });
+    Setting.findOne = () => makeQueryMock({ session_expiration_days: 7 });
+    User.findByIdAndUpdate = async () => ({});
+
+    let loginStatus = 0;
+    let loginBody = null;
+    await login(
+      {
+        body: { identifier: 'nelamangala@gmail.com', password: 'N123456', role_id: 'role_user' },
+        ip: '127.0.0.1',
+        headers: { 'user-agent': 'test' }
+      },
+      { status(c) { loginStatus = c; return this; }, json(b) { loginBody = b; return this; } }
+    );
+    assert.strictEqual(loginStatus, 200);
+    assert.strictEqual(loginBody.success, true);
+    assert.strictEqual(loginBody.user.role, 'agent');
+    assert.strictEqual(loginBody.user.role_key, 'jathre_volunteer');
+  } finally {
+    Role.findOne = origRoleFindOne;
+    Team.findOne = origTeamFindOne;
+    Permission.find = origPermFind;
+    TeamPermission.findOneAndUpdate = origTpUpsert;
+    Workspace.findOne = origWsFindOne;
+    WhatsappWaba.updateMany = origWabaUpdate;
+    User.findOne = origUserFindOne;
+    User.create = origUserCreate;
+    User.findByIdAndUpdate = origUserFindByIdUpdate;
+    JathreVolunteer.findOne = origVolFindOne;
+    JathreVolunteer.countDocuments = origVolCount;
+    JathreVolunteer.create = origVolCreate;
+    Session.find = origSessionFind;
+    Session.create = origSessionCreate;
+    Setting.findOne = origSettingFindOne;
+  }
+});

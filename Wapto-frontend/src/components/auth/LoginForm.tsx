@@ -104,12 +104,26 @@ export const LoginPage = () => {
     }
 
     try {
-      const workspacesRes = await getWorkspaces().unwrap();
+      const [workspacesRes, sessionRes] = await Promise.all([
+        getWorkspaces().unwrap(),
+        fetch("/api/auth/session", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
       const workspaces = workspacesRes.data || [];
+      const sessionRole = String(sessionRes?.user?.role || "").toLowerCase();
+      const sessionRoleKey = String(sessionRes?.user?.role_key || "").toLowerCase();
+
+      let targetRoute = ROUTES.Dashboard;
+      if (sessionRole !== "user" && sessionRole !== "super_admin") {
+        if (sessionRoleKey === "jathre_volunteer") targetRoute = ROUTES.JathreSahayaka;
+        else if (sessionRoleKey === "police") targetRoute = ROUTES.JathrePolice;
+        else if (sessionRoleKey === "bbmp" || sessionRoleKey === "nagarasabha") targetRoute = ROUTES.JathreBbmp;
+      }
 
       if (workspaces.length === 1) {
         dispatch(setWorkspace(workspaces[0]));
-        router.push(`${ROUTES.Dashboard}?login_success=true`);
+        router.push(`${targetRoute}?login_success=true`);
       } else {
         router.push(`${ROUTES.Workspace}?login_success=true`);
       }

@@ -111,65 +111,68 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
         };
 
   return (
-    <div className="min-h-screen bg-emerald-50/40 p-2.5 sm:p-6 space-y-4 sm:space-y-5 overflow-x-hidden">
+    <div className="-m-4 md:-m-6 min-h-screen bg-emerald-50/40 p-2.5 sm:p-5 lg:p-6 space-y-3 sm:space-y-5 overflow-x-hidden">
       {/* Header */}
-      <div className={`rounded-2xl bg-gradient-to-r ${headerConfig.gradient} text-white p-3.5 sm:p-5 shadow-sm print:hidden`}>
+      <div className={`rounded-xl sm:rounded-2xl bg-gradient-to-r ${headerConfig.gradient} text-white p-3.5 sm:p-5 shadow-sm print:hidden`}>
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-bold tracking-wide">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="px-2 sm:px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] sm:text-[11px] font-bold tracking-wide">
                 {headerConfig.badge}
               </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-black/20 text-[11px] font-medium">
-                Temporary Community Initiative
+              <span className="px-2 sm:px-2.5 py-0.5 rounded-full bg-black/20 text-[10px] sm:text-[11px] font-medium">
+                Community Initiative
               </span>
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold mt-1.5 tracking-tight">
+            <h1 className="text-lg sm:text-2xl font-extrabold mt-1.5 tracking-tight leading-snug">
               {headerConfig.title}
             </h1>
-            <p className="text-xs sm:text-sm text-white/85 mt-0.5">
+            <p className="text-[11px] sm:text-sm text-white/85 mt-0.5 leading-snug">
               {headerConfig.subtitle}
             </p>
           </div>
 
           {/* Desk Switcher + Disclaimer */}
-          <div className="flex flex-col sm:items-end gap-2">
+          <div className="flex flex-col sm:items-end gap-2 w-full lg:w-auto">
             {isAdminUser && (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
                 <Link
                   href={ROUTES.JathreSahayaka}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${
+                  className={`px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 border truncate ${
                     effectiveMode === "ALL" ? "bg-white text-emerald-900 border-white" : "bg-white/10 text-white border-white/25 hover:bg-white/20"
                   }`}
                 >
-                  <LayoutDashboard size={13} /> Admin (All)
+                  <LayoutDashboard size={13} className="shrink-0" />
+                  <span className="truncate">Admin (All)</span>
                 </Link>
                 <Link
                   href={ROUTES.JathrePolice}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${
+                  className={`px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 border truncate ${
                     effectiveMode === "POLICE" ? "bg-white text-blue-900 border-white" : "bg-white/10 text-white border-white/25 hover:bg-white/20"
                   }`}
                 >
-                  <ShieldAlert size={13} /> Police Desk
+                  <ShieldAlert size={13} className="shrink-0" />
+                  <span className="truncate">Police Desk</span>
                 </Link>
                 <Link
                   href={ROUTES.JathreBbmp}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${
+                  className={`px-2 sm:px-3 py-2 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 sm:gap-1.5 border truncate ${
                     effectiveMode === "BBMP" ? "bg-white text-teal-900 border-white" : "bg-white/10 text-white border-white/25 hover:bg-white/20"
                   }`}
                 >
-                  <Building2 size={13} /> Nagarasabha / BBMP
+                  <Building2 size={13} className="shrink-0" />
+                  <span className="truncate">BBMP Desk</span>
                 </Link>
               </div>
             )}
-            <div className="text-[11px] text-white/80">
+            <div className="text-[10px] sm:text-[11px] text-white/80">
               Non-official community initiative • Emergencies in India: Dial 112
             </div>
           </div>
         </div>
 
         {/* Mobile-first Horizontal Tab Bar */}
-        <div className="mt-3 sm:mt-4 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar -mx-1 px-1">
+        <div className="mt-3 sm:mt-4 flex items-center gap-1.5 overflow-x-auto snap-x snap-mandatory pb-1 no-scrollbar -mx-1 px-1">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -178,7 +181,7 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                className={`snap-start px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] transition-colors ${
                   active ? "bg-white text-slate-900 shadow-xs" : "bg-black/20 text-white hover:bg-black/30"
                 }`}
               >

@@ -174,8 +174,8 @@ export default function JathreLocationsTab() {
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <form onSubmit={handleSave} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg p-5 space-y-3 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form onSubmit={handleSave} className="bg-white rounded-t-2xl sm:rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-emerald-950">{editing ? "Edit Location" : "Add Location"}</h3>
               <button type="button" onClick={() => setModalOpen(false)}><X size={18} /></button>

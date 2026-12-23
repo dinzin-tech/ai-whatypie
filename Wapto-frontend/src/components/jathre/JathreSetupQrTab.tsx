@@ -18,7 +18,7 @@ import {
 export default function JathreSetupQrTab() {
   const { data: configRes } = useGetJathreConfigQuery();
   const { data: qrRes, refetch: refetchQr } = useGetJathreQrOnboardingQuery();
-  const { data: accessRes } = useGetJathreAccessAccountsQuery();
+  const { data: accessRes, refetch: refetchAccess } = useGetJathreAccessAccountsQuery();
   const [updateConfig, { isLoading: saving }] = useUpdateJathreConfigMutation();
   const [runHealthCheck, { isLoading: checking }] = useRunJathreHealthCheckMutation();
   const [purgeExpired, { isLoading: purging }] = usePurgeJathreExpiredMutation();
@@ -107,7 +107,10 @@ export default function JathreSetupQrTab() {
     e.preventDefault();
     try {
       const res = await upsertAccess(accessForm).unwrap();
-      toast.success(`${res?.data?.desk} access ready for ${res?.data?.email}`);
+      await refetchAccess().catch(() => {});
+      toast.success(
+        `${res?.data?.desk} access ready for ${res?.data?.email} (Login tab: ${res?.data?.login_workspace_tab || "Agent"})`
+      );
       setAccessForm({ name: "", email: "", password: "", phone: "", desk: "POLICE" });
     } catch (err: any) {
       toast.error(err?.data?.message || "Failed to provision access account");
