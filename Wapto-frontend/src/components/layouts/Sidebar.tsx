@@ -109,6 +109,14 @@ const Sidebar = ({ onMenuClick }: SidebarProps) => {
       return false;
     }
 
+    const roleKey = String(user?.role_key || "").toLowerCase();
+    if (roleKey === "police" && (item.label === "jathre_sahayaka" || item.label === "jathre_bbmp_desk")) {
+      return false;
+    }
+    if ((roleKey === "bbmp" || roleKey === "nagarasabha") && (item.label === "jathre_sahayaka" || item.label === "jathre_police_desk")) {
+      return false;
+    }
+
     if (isBaileys && restrictedPaths.some((p) => item.path.startsWith(p))) {
       return false;
     }

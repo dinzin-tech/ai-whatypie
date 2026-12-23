@@ -38,6 +38,7 @@ export interface User {
   name: string;
   email: string;
   role: string;
+  role_key?: string | null;
   avatar?: string;
   phone?: string;
   country?: string;

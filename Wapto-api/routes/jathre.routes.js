@@ -19,7 +19,9 @@ import {
   runHealthCheck,
   getQrOnboarding,
   testBotTurn,
-  purgeExpiredData
+  purgeExpiredData,
+  listAccessAccounts,
+  upsertAccessAccount
 } from '../controllers/jathre.controller.js';
 
 const router = express.Router();
@@ -71,5 +73,7 @@ router.post('/config/health-check', runHealthCheck);
 router.get('/qr-onboarding', getQrOnboarding);
 router.post('/bot/test-turn', testBotTurn);
 router.post('/retention/purge', purgeExpiredData);
+router.get('/access-accounts', listAccessAccounts);
+router.post('/access-accounts', upsertAccessAccount);
 
 export default router;

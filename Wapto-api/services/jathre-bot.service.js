@@ -517,6 +517,26 @@ class JathreBotService {
         return this.enterMenuOption(ctx, session, lang, '3');
       }
 
+      if (
+        /\b(violence|fight|fighting|assault|attack|theft|robbery|harass|police)\b/i.test(lowerText) ||
+        /ಗಲಾಟೆ|ಹಿಂಸೆ|ಹೊಡೆದಾಟ|ಕಳ್ಳತನ|ಪೊಲೀಸ್/.test(rawText)
+      ) {
+        await this.enterMenuOption(ctx, session, lang, '1');
+        // Pre-select Violence / Safety / Police and ask description immediately
+        session.draft_data = { category: 'VIOLENCE', subcategory: 'Violence / Safety / Police' };
+        session.step = 'prob_description';
+        await session.save();
+        await this.sendText(
+          ctx,
+          msg(
+            lang,
+            '🚨 *Safety / Violence / Police Help*\n_For immediate danger or emergencies, call 112 or approach nearby police personnel._\n\nPlease briefly describe the incident:',
+            '🚨 *ಭದ್ರತೆ / ಗಲಾಟೆ / ಪೊಲೀಸ್ ಸಹಾಯ*\n_ತಕ್ಷಣದ ಅಪಾಯವಿದ್ದರೆ 112 ಕರೆ ಮಾಡಿ ಅಥವಾ ಹತ್ತಿರದ ಪೊಲೀಸರನ್ನು ಸಂಪರ್ಕಿಸಿ._\n\nದಯವಿಟ್ಟು ಘಟನೆಯನ್ನು ಸಂಕ್ಷಿಪ್ತವಾಗಿ ವಿವರಿಸಿ:'
+          )
+        );
+        return { handled: true, action: 'violence_direct_entry' };
+      }
+
       if (lowerText.startsWith('jsh-')) {
         session.step = 'status_ticket_id';
         return this.handleStatusFlow(ctx, session, lang, rawText);
@@ -749,7 +769,7 @@ class JathreBotService {
           return { handled: true, action: 'handover_invalid_limit' };
         }
         await session.save();
-        await this.sendText(ctx, msg(lang, 'Please reply with a valid number (1 to 7).', 'ದಯವಿಟ್ಟು 1 ರಿಂದ 7 ರ ಒಳಗೆ ಸರಿಯಾದ ಸಂಖ್ಯೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.'));
+        await this.sendText(ctx, msg(lang, 'Please reply with a valid number (1 to 8).', 'ದಯವಿಟ್ಟು 1 ರಿಂದ 8 ರ ಒಳಗೆ ಸರಿಯಾದ ಸಂಖ್ಯೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.'));
         return { handled: true, action: 'prob_category_retry' };
       }
 
@@ -868,7 +888,8 @@ class JathreBotService {
     if (session.step === 'prob_danger') {
       const isDanger =
         cleanInteractive === 'js:prob:danger_yes' ||
-        ['1', 'yes', 'y', 'ಹೌದು'].includes(lower);
+        ['1', 'yes', 'y', 'ಹೌದು'].includes(lower) ||
+        draft.category === 'VIOLENCE';
 
       const { incident, assignedVolunteer } = await jathreTicketService.createIncident({
         userId: ctx.userId,

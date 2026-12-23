@@ -2,19 +2,40 @@
 "use client";
 
 import { useMemo } from "react";
-import { MapContainer, TileLayer, CircleMarker, Popup } from "react-leaflet";
+import { MapContainer, TileLayer, CircleMarker, Popup, useMapEvents } from "react-leaflet";
 
 interface MapCanvasProps {
   incidents: any[];
   verifiedLocations: any[];
+  isPlacingPin?: boolean;
+  draftCoords?: { lat: number; lng: number } | null;
   onSelectTicket: (id: string) => void;
+  onMapClick?: (lat: number, lng: number) => void;
+  onEditLocation?: (loc: any) => void;
 }
 
-export default function JathreMapCanvas({ incidents, verifiedLocations, onSelectTicket }: MapCanvasProps) {
-  // Default center: Nelamangala, Karnataka
+function MapClickHandler({ enabled, onMapClick }: { enabled: boolean; onMapClick?: (lat: number, lng: number) => void }) {
+  useMapEvents({
+    click(e) {
+      if (enabled && onMapClick) {
+        onMapClick(Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6)));
+      }
+    },
+  });
+  return null;
+}
+
+export default function JathreMapCanvas({
+  incidents,
+  verifiedLocations,
+  isPlacingPin = false,
+  draftCoords = null,
+  onSelectTicket,
+  onMapClick,
+  onEditLocation,
+}: MapCanvasProps) {
   const center: [number, number] = [13.0998, 77.3924];
 
-  // Cluster incidents rounded to ~50m grid cells
   const clusters = useMemo(() => {
     const map = new Map<string, { lat: number; lng: number; items: any[] }>();
     for (const inc of incidents) {
@@ -31,12 +52,13 @@ export default function JathreMapCanvas({ incidents, verifiedLocations, onSelect
   }, [incidents]);
 
   return (
-    <div className="h-[460px] w-full rounded-xl overflow-hidden border border-emerald-200 z-0">
+    <div className={`h-[480px] w-full rounded-xl overflow-hidden border border-emerald-200 z-0 ${isPlacingPin ? "cursor-crosshair ring-2 ring-emerald-500" : ""}`}>
       <MapContainer center={center} zoom={15} scrollWheelZoom className="h-full w-full z-0">
         <TileLayer
           attribution="&copy; OpenStreetMap contributors"
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
+        <MapClickHandler enabled={isPlacingPin} onMapClick={onMapClick} />
 
         {clusters.map((cluster, idx) => {
           const hasCritical = cluster.items.some((i) => i.priority === "CRITICAL" || i.priority === "HIGH");
@@ -79,21 +101,48 @@ export default function JathreMapCanvas({ incidents, verifiedLocations, onSelect
           <CircleMarker
             key={loc._id}
             center={[loc.latitude, loc.longitude]}
-            radius={7}
+            radius={8}
             pathOptions={{
-              color: "#1d4ed8",
-              fillColor: "#3b82f6",
-              fillOpacity: 0.85,
+              color: loc.verified ? "#1d4ed8" : "#d97706",
+              fillColor: loc.verified ? "#3b82f6" : "#f59e0b",
+              fillOpacity: 0.9,
             }}
           >
             <Popup>
-              <div className="text-xs space-y-1">
+              <div className="text-xs space-y-1 min-w-[170px]">
                 <div className="font-bold text-blue-900">{loc.name}</div>
-                <div className="text-slate-600">{loc.category} • {loc.landmark}</div>
+                {loc.name_kn && <div className="text-slate-700">{loc.name_kn}</div>}
+                <div className="text-slate-600">{loc.category} • {loc.landmark || "No landmark"}</div>
+                <div className={`font-semibold ${loc.verified ? "text-emerald-700" : "text-amber-700"}`}>
+                  {loc.verified ? "Live on Visitor WhatsApp Queries" : "Draft (Hidden from WhatsApp)"}
+                </div>
+                {onEditLocation && (
+                  <button
+                    type="button"
+                    onClick={() => onEditLocation(loc)}
+                    className="mt-1 px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
+                  >
+                    Edit / Move Point
+                  </button>
+                )}
               </div>
             </Popup>
           </CircleMarker>
         ))}
+
+        {draftCoords && (
+          <CircleMarker
+            center={[draftCoords.lat, draftCoords.lng]}
+            radius={9}
+            pathOptions={{ color: "#7c3aed", fillColor: "#8b5cf6", fillOpacity: 0.9 }}
+          >
+            <Popup>
+              <div className="text-xs font-semibold text-purple-900">
+                Selected New Point ({draftCoords.lat}, {draftCoords.lng})
+              </div>
+            </Popup>
+          </CircleMarker>
+        )}
       </MapContainer>
     </div>
   );

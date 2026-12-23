@@ -1,5 +1,5 @@
 import { MenuItem } from "@/src/types/components";
-import { Bell, BookImage, BookKey, BotMessageSquare, Cable, Calendar, ChartSpline, CheckSquare, ClipboardClock, Columns, Contact, CreditCard, Database, FileImage, Form, GitBranch, HatGlasses, Image, Import, Kanban, LayoutDashboard, LayoutTemplate, LifeBuoy, ListOrdered, MailCheck, Megaphone, Menu, MessageCircle, MessageSquare, MessageSquareText, Navigation, Phone, PhoneCall, PlayCircle, Plug, Receipt, Settings, ShieldUser, SquareKanban, Tags, Timer, Users, Webhook, Workflow, Wrench, Zap } from "lucide-react";
+import { Bell, BookImage, BookKey, BotMessageSquare, Building2, Cable, Calendar, ChartSpline, CheckSquare, ClipboardClock, Columns, Contact, CreditCard, Database, FileImage, Form, GitBranch, HatGlasses, Image, Import, Kanban, LayoutDashboard, LayoutTemplate, LifeBuoy, ListOrdered, MailCheck, Megaphone, Menu, MessageCircle, MessageSquare, MessageSquareText, Navigation, Phone, PhoneCall, PlayCircle, Plug, Receipt, Settings, ShieldAlert, ShieldUser, SquareKanban, Tags, Timer, Users, Webhook, Workflow, Wrench, Zap } from "lucide-react";
 import { ROUTES } from "../constants";
 
 export const MENUITEMS: MenuItem[] = [
@@ -14,6 +14,18 @@ export const MENUITEMS: MenuItem[] = [
     icon: <LifeBuoy size={20} />,
     label: "jathre_sahayaka",
     path: ROUTES.JathreSahayaka,
+    order: 2,
+  },
+  {
+    icon: <ShieldAlert size={20} />,
+    label: "jathre_police_desk",
+    path: ROUTES.JathrePolice,
+    order: 2,
+  },
+  {
+    icon: <Building2 size={20} />,
+    label: "jathre_bbmp_desk",
+    path: ROUTES.JathreBbmp,
     order: 2,
   },
   {

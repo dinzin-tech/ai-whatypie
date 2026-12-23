@@ -14,33 +14,106 @@ import {
 } from '../models/index.js';
 import { normalizeStoredPhone } from '../utils/phone-normalization.js';
 
+export const POLICE_CATEGORIES = [
+  'MISSING_PERSON',
+  'LOST_ITEM',
+  'FOUND_ITEM',
+  'VIOLENCE',
+  'POLICE_ISSUE',
+  'CROWD_CONGESTION'
+];
+
+export const BBMP_CATEGORIES = [
+  'SANITATION',
+  'DRINKING_WATER',
+  'TOILET',
+  'ELECTRICITY',
+  'ROAD_ACCESS',
+  'BBMP_ISSUE'
+];
+
+const VIOLENCE_OR_POLICE_RE = /\b(violence|fight|fighting|assault|attack|weapon|knife|theft|stolen|steal|robbery|snatch|harass|harassment|molest|eve.?teas|drunk|brawl|riot|police|crime|danger)\b|ಗಲಾಟೆ|ಹಿಂಸೆ|ಹೊಡೆದಾಟ|ಕಳ್ಳತನ|ಪೊಲೀಸ್|ಕಿರುಕುಳ/i;
+const BBMP_TEXT_RE = /\b(garbage|trash|waste|drain|drainage|sewage|water|toilet|sanitation|streetlight|street light|lamp|pothole|road|bbmp|nagarasabha|municipal|cleaning)\b|ಕಸ|ನೀರು|ಶೌಚಾಲಯ|ಬೀದಿ ದೀಪ|ರಸ್ತೆ|ನಗರಸಭೆ/i;
+
+export function resolveDepartment(category, { isImmediateDanger = false, description = '' } = {}) {
+  if (POLICE_CATEGORIES.includes(category)) return 'POLICE';
+  if (BBMP_CATEGORIES.includes(category)) return 'BBMP';
+  if (category === 'MEDICAL') return 'MEDICAL';
+  if (isImmediateDanger) return 'POLICE';
+  if (description && VIOLENCE_OR_POLICE_RE.test(description)) return 'POLICE';
+  if (description && BBMP_TEXT_RE.test(description)) return 'BBMP';
+  return 'GENERAL';
+}
+
+export function buildDepartmentMongoFilter(department) {
+  const dept = String(department || '').toUpperCase();
+  if (!['POLICE', 'BBMP', 'MEDICAL', 'GENERAL'].includes(dept)) return null;
+  if (dept === 'POLICE') {
+    return {
+      $or: [
+        { department: 'POLICE' },
+        { department: { $exists: false }, category: { $in: POLICE_CATEGORIES } }
+      ]
+    };
+  }
+  if (dept === 'BBMP') {
+    return {
+      $or: [
+        { department: 'BBMP' },
+        { department: { $exists: false }, category: { $in: BBMP_CATEGORIES } }
+      ]
+    };
+  }
+  if (dept === 'MEDICAL') {
+    return {
+      $or: [
+        { department: 'MEDICAL' },
+        { department: { $exists: false }, category: 'MEDICAL' }
+      ]
+    };
+  }
+  return {
+    $or: [
+      { department: 'GENERAL' },
+      { department: { $exists: false }, category: { $in: ['PARKING', 'GENERAL', 'OTHER'] } }
+    ]
+  };
+}
+
 export const TEAM_ASSIGNMENT_MAP = {
   SANITATION: 'Sanitation Team',
   DRINKING_WATER: 'Sanitation Team',
   TOILET: 'Sanitation Team',
+  BBMP_ISSUE: 'Nagarasabha / BBMP Team',
   LOST_ITEM: 'Lost & Found Team',
   FOUND_ITEM: 'Lost & Found Team',
   MISSING_PERSON: 'Emergency Response Liaison',
+  VIOLENCE: 'Police Liaison',
+  POLICE_ISSUE: 'Police Liaison',
   MEDICAL: 'Medical Liaison',
   PARKING: 'General Support Team',
   GENERAL: 'General Support Team',
-  CROWD_CONGESTION: 'Operations Manager',
-  ROAD_ACCESS: 'Operations Manager',
-  ELECTRICITY: 'General Support Team',
+  CROWD_CONGESTION: 'Police Liaison',
+  ROAD_ACCESS: 'Nagarasabha / BBMP Team',
+  ELECTRICITY: 'Nagarasabha / BBMP Team',
   OTHER: 'General Support Team'
 };
 
-export function resolveAssignedTeam(category, { isImmediateDanger = false } = {}) {
+export function resolveAssignedTeam(category, { isImmediateDanger = false, department = null } = {}) {
   if (category === 'MISSING_PERSON') return 'Emergency Response Liaison';
+  if (category === 'VIOLENCE' || category === 'POLICE_ISSUE') return 'Police Liaison';
   if (isImmediateDanger && category !== 'MEDICAL') return 'Emergency Response Liaison';
+  if (department === 'POLICE' && !['LOST_ITEM', 'FOUND_ITEM', 'MISSING_PERSON'].includes(category)) {
+    return 'Police Liaison';
+  }
   return TEAM_ASSIGNMENT_MAP[category] || 'General Support Team';
 }
 
 export function resolveDefaultPriority(category, { isImmediateDanger = false, isMedicalEmergency = false } = {}) {
-  if (category === 'MISSING_PERSON') return 'CRITICAL';
+  if (category === 'MISSING_PERSON' || category === 'VIOLENCE') return 'CRITICAL';
   if (isMedicalEmergency || isImmediateDanger) return 'CRITICAL';
-  if (category === 'MEDICAL' || category === 'CROWD_CONGESTION') return 'HIGH';
-  if (['SANITATION', 'DRINKING_WATER', 'TOILET', 'ROAD_ACCESS', 'ELECTRICITY', 'LOST_ITEM', 'FOUND_ITEM'].includes(category)) {
+  if (category === 'MEDICAL' || category === 'CROWD_CONGESTION' || category === 'POLICE_ISSUE') return 'HIGH';
+  if ([...BBMP_CATEGORIES, 'LOST_ITEM', 'FOUND_ITEM'].includes(category)) {
     return 'MEDIUM';
   }
   return 'LOW';
@@ -335,9 +408,10 @@ class JathreTicketService {
     const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000);
 
     const priority = resolveDefaultPriority(category, { isImmediateDanger, isMedicalEmergency });
-    const targetTeam = resolveAssignedTeam(category, { isImmediateDanger });
+    const department = resolveDepartment(category, { isImmediateDanger, description });
+    const targetTeam = resolveAssignedTeam(category, { isImmediateDanger, department });
     const isMissingPerson = category === 'MISSING_PERSON';
-    const isRestricted = isMissingPerson || priority === 'CRITICAL';
+    const isRestricted = isMissingPerson || priority === 'CRITICAL' || category === 'VIOLENCE';
 
     const ticketId = await this.generateTicketId();
 
@@ -360,6 +434,7 @@ class JathreTicketService {
       visitor_name: String(visitorName || '').slice(0, 100),
       language: language === 'kn' ? 'kn' : 'en',
       category,
+      department,
       subcategory: String(subcategory || '').slice(0, 120),
       description: String(description || 'No description provided').slice(0, 2000),
       location_text: String(locationText || '').slice(0, 500),
@@ -410,14 +485,19 @@ class JathreTicketService {
       }
     });
 
-    if (priority === 'CRITICAL' || isMissingPerson) {
+    if (priority === 'CRITICAL' || isMissingPerson || department === 'POLICE') {
+      const notifyTeams = department === 'POLICE'
+        ? ['Operations Manager', 'Emergency Response Liaison', 'Police Liaison', finalTeam]
+        : ['Operations Manager', 'Emergency Response Liaison', finalTeam];
       await this.notifyResponders({
         incident,
         userId,
-        teams: ['Operations Manager', 'Emergency Response Liaison', finalTeam],
+        teams: notifyTeams,
         reason: isMissingPerson
           ? 'CRITICAL: Missing Person / Child reported — immediate human escalation'
-          : `CRITICAL incident (${category}) requires immediate attention`
+          : (priority === 'CRITICAL'
+            ? `CRITICAL incident (${category}) requires immediate attention`
+            : `Police Desk incident (${category}) logged`)
       });
     } else if (opsAlertRequired) {
       await this.notifyResponders({
@@ -431,6 +511,7 @@ class JathreTicketService {
     this.emitEvent('jathre:incident_created', {
       ticket_id: incident.ticket_id,
       category: incident.category,
+      department: incident.department,
       priority: incident.priority,
       status: incident.status,
       assigned_team: incident.assigned_team,
@@ -564,16 +645,31 @@ class JathreTicketService {
 
   canAccessIncident(incident, reqUser) {
     if (!incident) return false;
-    if (!incident.is_restricted) return true;
     const role = reqUser?.role;
+    const roleKey = String(reqUser?.role_key || '').toLowerCase();
+
+    // Admin / workspace owner sees all tickets
     if (role === 'super_admin' || role === 'user') return true;
-    // Agents / volunteers can access restricted incidents only if explicitly authorized or assigned
+
+    const dept = incident.department || resolveDepartment(incident.category, {
+      isImmediateDanger: incident.is_immediate_danger,
+      description: incident.description
+    });
+
+    // Department isolation for dedicated Police / BBMP logins
+    if (roleKey === 'police') {
+      return dept === 'POLICE';
+    }
+    if (roleKey === 'bbmp' || roleKey === 'nagarasabha') {
+      return dept === 'BBMP' && !incident.is_restricted;
+    }
+
+    if (!incident.is_restricted) return true;
     const reqUserId = reqUser?.id || reqUser?._id?.toString?.();
     if (incident.assigned_user_id && String(incident.assigned_user_id) === String(reqUserId)) {
       return true;
     }
-    const roleKey = String(reqUser?.role_key || '').toLowerCase();
-    if (['operations_manager', 'emergency_liaison', 'community_admin'].includes(roleKey)) {
+    if (['operations_manager', 'emergency_liaison', 'community_admin', 'police_liaison'].includes(roleKey)) {
       return true;
     }
     return false;

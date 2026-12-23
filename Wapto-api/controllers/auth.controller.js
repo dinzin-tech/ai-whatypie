@@ -403,6 +403,7 @@ export const login = async (req, res) => {
         name: user.name,
         email: user.email,
         role: roleName,
+        role_key: user.role_key || null,
         is_phoneno_hide: user.is_phoneno_hide
       },
     });
@@ -759,6 +760,7 @@ export const getProfile = async (req, res) => {
         country_code: user.country_code,
         note: user.note,
         role: user.role_id?.name || 'user',
+        role_key: user.role_key || null,
         status: user.status,
         storage_limit: `${user.storage_limit || 0} MB`,
         storage_used: `${parseFloat(((user.storage_used || 0) / (1024 * 1024)).toFixed(2))} MB`

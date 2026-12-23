@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import {
   JathreIncident,
   JathreIncidentLog,
@@ -8,12 +9,17 @@ import {
   JathreConfig,
   JathreBotSession,
   WhatsappPhoneNumber,
-  AutomationFlow
+  AutomationFlow,
+  User,
+  Role,
+  Team,
+  Permission,
+  TeamPermission
 } from '../models/index.js';
-import { JATHRE_CATEGORIES, JATHRE_STATUSES, JATHRE_PRIORITIES } from '../models/jathre-incident.model.js';
+import { JATHRE_CATEGORIES, JATHRE_DEPARTMENTS, JATHRE_STATUSES, JATHRE_PRIORITIES } from '../models/jathre-incident.model.js';
 import { JATHRE_TEAMS, JATHRE_AVAILABILITIES } from '../models/jathre-volunteer.model.js';
 import { JATHRE_LOCATION_CATEGORIES } from '../models/jathre-location.model.js';
-import jathreTicketService from '../services/jathre-ticket.service.js';
+import jathreTicketService, { buildDepartmentMongoFilter } from '../services/jathre-ticket.service.js';
 import jathreConfigService from '../services/jathre-config.service.js';
 import jathreBotService from '../services/jathre-bot.service.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
@@ -32,16 +38,38 @@ function validateObjectId(id) {
   return mongoose.Types.ObjectId.isValid(id);
 }
 
+function resolveEffectiveDepartment(req) {
+  const roleKey = String(req.user?.role_key || '').toLowerCase();
+  if (roleKey === 'police') return 'POLICE';
+  if (roleKey === 'bbmp' || roleKey === 'nagarasabha') return 'BBMP';
+  const requested = String(req.query?.department || '').toUpperCase();
+  return JATHRE_DEPARTMENTS.includes(requested) ? requested : null;
+}
+
 // ---------- DASHBOARD OVERVIEW ----------
 export const getDashboardOverview = async (req, res) => {
   try {
     const userId = getWorkspaceOwnerId(req);
-    const baseMatch = { user_id: new mongoose.Types.ObjectId(userId), deleted_at: null };
+    const effectiveDept = resolveEffectiveDepartment(req);
+    const deptFilter = effectiveDept ? buildDepartmentMongoFilter(effectiveDept) : null;
+    const baseMatch = {
+      user_id: new mongoose.Types.ObjectId(userId),
+      deleted_at: null,
+      ...(deptFilter || {})
+    };
 
-    const [statusAgg, criticalCount, activeVolunteers, config, recentCriticalRaw] = await Promise.all([
+    const [statusAgg, deptAgg, categoryAgg, criticalCount, activeVolunteers, config, recentCriticalRaw] = await Promise.all([
       JathreIncident.aggregate([
         { $match: baseMatch },
         { $group: { _id: '$status', count: { $sum: 1 } } }
+      ]),
+      JathreIncident.aggregate([
+        { $match: { user_id: new mongoose.Types.ObjectId(userId), deleted_at: null } },
+        { $group: { _id: '$department', count: { $sum: 1 } } }
+      ]),
+      JathreIncident.aggregate([
+        { $match: baseMatch },
+        { $group: { _id: '$category', count: { $sum: 1 } } }
       ]),
       JathreIncident.countDocuments({
         ...baseMatch,
@@ -56,15 +84,25 @@ export const getDashboardOverview = async (req, res) => {
       jathreConfigService.ensureConfig(userId),
       JathreIncident.find({
         ...baseMatch,
-        $or: [{ priority: 'CRITICAL' }, { status: 'ESCALATED' }]
+        $or: [{ priority: 'CRITICAL' }, { status: 'ESCALATED' }, ...(effectiveDept === 'POLICE' ? [{ category: { $in: ['MISSING_PERSON', 'VIOLENCE', 'POLICE_ISSUE'] } }] : [])]
       })
         .sort({ created_at: -1 })
-        .limit(10)
+        .limit(12)
         .populate('assigned_volunteer', 'volunteer_id name team availability')
         .lean()
     ]);
 
     const countsByStatus = statusAgg.reduce((acc, row) => {
+      acc[row._id] = row.count;
+      return acc;
+    }, {});
+
+    const countsByDept = deptAgg.reduce((acc, row) => {
+      acc[row._id || 'GENERAL'] = row.count;
+      return acc;
+    }, {});
+
+    const countsByCat = categoryAgg.reduce((acc, row) => {
       acc[row._id] = row.count;
       return acc;
     }, {});
@@ -84,6 +122,7 @@ export const getDashboardOverview = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: {
+        department: effectiveDept || 'ALL',
         stats: {
           total_reports: totalReports,
           new_reports: newReports,
@@ -93,7 +132,12 @@ export const getDashboardOverview = async (req, res) => {
           in_progress_reports: inProgressReports,
           escalated_reports: escalatedReports,
           resolved_reports: resolvedReports,
-          active_volunteers: activeVolunteers
+          active_volunteers: activeVolunteers,
+          police_reports: countsByDept.POLICE || 0,
+          bbmp_reports: countsByDept.BBMP || 0,
+          medical_reports: countsByDept.MEDICAL || 0,
+          general_reports: countsByDept.GENERAL || 0,
+          by_category: countsByCat
         },
         recent_alerts: recentAlerts,
         config
@@ -121,7 +165,9 @@ export const listIncidents = async (req, res) => {
       limit = 50
     } = req.query;
 
-    const query = { user_id: userId, deleted_at: null };
+    const effectiveDept = resolveEffectiveDepartment(req);
+    const deptFilter = effectiveDept ? buildDepartmentMongoFilter(effectiveDept) : null;
+    const query = { user_id: userId, deleted_at: null, ...(deptFilter || {}) };
 
     if (category && JATHRE_CATEGORIES.includes(String(category))) {
       query.category = String(category);
@@ -296,6 +342,7 @@ export const updateIncident = async (req, res) => {
     const {
       status,
       priority,
+      department,
       assigned_volunteer_id,
       resolution_notes,
       public_resolution_message,
@@ -318,9 +365,28 @@ export const updateIncident = async (req, res) => {
     if (priority && !JATHRE_PRIORITIES.includes(priority)) {
       return res.status(400).json({ success: false, message: 'Invalid priority' });
     }
+    if (department && !JATHRE_DEPARTMENTS.includes(department)) {
+      return res.status(400).json({ success: false, message: 'Invalid department' });
+    }
 
     const performedBy = req.user?.name || req.user?.email || 'Admin';
     const performedById = req.user?.id || null;
+
+    if (department && department !== existing.department) {
+      const prevD = existing.department || 'GENERAL';
+      existing.department = department;
+      await existing.save();
+      await jathreTicketService.logAction({
+        incidentId: existing._id,
+        ticketId: existing.ticket_id,
+        action: 'DEPARTMENT_ROUTED',
+        previousStatus: existing.status,
+        newStatus: existing.status,
+        performedBy,
+        performedById,
+        notes: `Department changed from ${prevD} to ${department}`
+      });
+    }
 
     if (priority && priority !== existing.priority) {
       const prevP = existing.priority;
@@ -403,7 +469,10 @@ export const updateIncident = async (req, res) => {
 export const getIncidentMapPoints = async (req, res) => {
   try {
     const userId = getWorkspaceOwnerId(req);
-    const { category, priority } = req.query;
+    const { category, priority, include_unverified } = req.query;
+    const effectiveDept = resolveEffectiveDepartment(req);
+    const deptFilter = effectiveDept ? buildDepartmentMongoFilter(effectiveDept) : null;
+
     const query = {
       user_id: userId,
       deleted_at: null,
@@ -411,7 +480,8 @@ export const getIncidentMapPoints = async (req, res) => {
       longitude: { $ne: null },
       // Do NOT expose missing-person incidents on general map view
       category: { $ne: 'MISSING_PERSON' },
-      is_restricted: false
+      is_restricted: false,
+      ...(deptFilter || {})
     };
 
     if (category && category !== 'MISSING_PERSON' && JATHRE_CATEGORIES.includes(String(category))) {
@@ -422,18 +492,22 @@ export const getIncidentMapPoints = async (req, res) => {
     }
 
     const incidents = await JathreIncident.find(query)
-      .select('ticket_id category subcategory priority status location_text latitude longitude created_at assigned_team')
+      .select('ticket_id category department subcategory priority status location_text latitude longitude created_at assigned_team')
       .sort({ created_at: -1 })
       .limit(500)
       .lean();
 
-    const verifiedLocations = await JathreLocation.find({
+    const locQuery = {
       user_id: userId,
-      verified: true,
       deleted_at: null,
       latitude: { $ne: null },
       longitude: { $ne: null }
-    }).lean();
+    };
+    if (!(include_unverified === 'true' && isOwnerOrAdmin(req.user))) {
+      locQuery.verified = true;
+    }
+
+    const verifiedLocations = await JathreLocation.find(locQuery).lean();
 
     return res.status(200).json({
       success: true,
@@ -628,7 +702,13 @@ export const deleteLocation = async (req, res) => {
 export const getAnalytics = async (req, res) => {
   try {
     const userId = getWorkspaceOwnerId(req);
-    const baseMatch = { user_id: new mongoose.Types.ObjectId(userId), deleted_at: null };
+    const effectiveDept = resolveEffectiveDepartment(req);
+    const deptFilter = effectiveDept ? buildDepartmentMongoFilter(effectiveDept) : null;
+    const baseMatch = {
+      user_id: new mongoose.Types.ObjectId(userId),
+      deleted_at: null,
+      ...(deptFilter || {})
+    };
 
     const [byCategory, byHour, byLocation, resolvedDocs, volunteers, pendingVsResolved] = await Promise.all([
       JathreIncident.aggregate([
@@ -888,5 +968,148 @@ export const purgeExpiredData = async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Retention cleanup failed' });
+  }
+};
+
+// ---------- DEPARTMENT & ADMIN ACCESS ACCOUNTS ----------
+const DESK_ACCOUNT_ROLES = {
+  POLICE: { roleKey: 'police', teamName: 'Jathre Police Desk' },
+  BBMP: { roleKey: 'bbmp', teamName: 'Jathre Nagarasabha / BBMP Desk' },
+  ADMIN: { roleKey: 'community_admin', teamName: 'Jathre Admin Desk' }
+};
+
+export const listAccessAccounts = async (req, res) => {
+  try {
+    if (!isOwnerOrAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only workspace admin can view access accounts' });
+    }
+    const userId = getWorkspaceOwnerId(req);
+    const users = await User.find({
+      $or: [{ _id: userId }, { created_by: userId }],
+      deleted_at: null
+    })
+      .select('name email phone role_id role_key status last_login created_at')
+      .populate('role_id', 'name')
+      .sort({ created_at: -1 })
+      .lean();
+
+    const formatted = users.map((u) => ({
+      _id: u._id,
+      name: u.name,
+      email: u.email,
+      phone: u.phone || '',
+      role: u.role_id?.name || 'user',
+      role_key: u.role_key || null,
+      desk:
+        u.role_key === 'police'
+          ? 'POLICE'
+          : (u.role_key === 'bbmp' || u.role_key === 'nagarasabha')
+          ? 'BBMP'
+          : 'ADMIN',
+      status: u.status,
+      last_login: u.last_login
+    }));
+
+    return res.status(200).json({ success: true, data: formatted });
+  } catch (err) {
+    console.error('[Jathre] listAccessAccounts error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to load access accounts' });
+  }
+};
+
+export const upsertAccessAccount = async (req, res) => {
+  try {
+    if (!isOwnerOrAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only workspace admin can provision access accounts' });
+    }
+    const ownerId = getWorkspaceOwnerId(req);
+    const { name, email, password, phone, desk } = req.body;
+    const deskUpper = String(desk || '').toUpperCase();
+    const spec = DESK_ACCOUNT_ROLES[deskUpper];
+    if (!spec) {
+      return res.status(400).json({ success: false, message: 'desk must be POLICE, BBMP, or ADMIN' });
+    }
+    if (!name || !email) {
+      return res.status(400).json({ success: false, message: 'name and email are required' });
+    }
+
+    const normalizedEmail = String(email).toLowerCase().trim();
+    const agentRole = await Role.findOne({ name: 'agent', deleted_at: null }).lean();
+    if (!agentRole) {
+      return res.status(500).json({ success: false, message: 'agent role not found in database' });
+    }
+
+    let team = await Team.findOne({ user_id: ownerId, name: spec.teamName, deleted_at: null });
+    if (!team) {
+      team = await Team.create({
+        user_id: ownerId,
+        name: spec.teamName,
+        description: `Auto-created for ${spec.teamName}`,
+        status: 'active'
+      });
+      const perms = await Permission.find({
+        slug: { $in: ['view.dashboard', 'manage.conversations', 'view.contacts'] }
+      }).lean();
+      for (const perm of perms) {
+        await TeamPermission.findOneAndUpdate(
+          { team_id: team._id, permission_id: perm._id },
+          { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
+          { upsert: true }
+        );
+      }
+    }
+
+    let user = await User.findOne({ email: normalizedEmail, deleted_at: null });
+    if (user) {
+      // Prevent hijacking an unrelated workspace's user
+      const belongsHere =
+        String(user._id) === String(ownerId) ||
+        String(user.created_by || '') === String(ownerId);
+      if (!belongsHere) {
+        return res.status(409).json({ success: false, message: 'Email is already registered to another workspace' });
+      }
+      user.name = String(name).trim();
+      user.role_key = spec.roleKey;
+      user.team_id = team._id;
+      if (phone) user.phone = String(phone).trim();
+      if (password && String(password).length >= 6) {
+        user.password = await bcrypt.hash(String(password), 10);
+      }
+      user.status = true;
+      await user.save();
+    } else {
+      if (!password || String(password).length < 6) {
+        return res.status(400).json({ success: false, message: 'Password (min 6 characters) is required for new accounts' });
+      }
+      const hashedPassword = await bcrypt.hash(String(password), 10);
+      user = await User.create({
+        name: String(name).trim(),
+        email: normalizedEmail,
+        password: hashedPassword,
+        phone: phone ? String(phone).trim() : null,
+        role_id: agentRole._id,
+        role_key: spec.roleKey,
+        team_id: team._id,
+        created_by: ownerId,
+        email_verified: true,
+        is_verified: true,
+        status: true
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        role_key: user.role_key,
+        desk: deskUpper,
+        team: spec.teamName
+      }
+    });
+  } catch (err) {
+    console.error('[Jathre] upsertAccessAccount error:', err);
+    return res.status(500).json({ success: false, message: err.message || 'Failed to provision access account' });
   }
 };

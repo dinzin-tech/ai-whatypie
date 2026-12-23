@@ -32,7 +32,8 @@ const { default: jathreTicketService } = await import('../services/jathre-ticket
 const { default: jathreConfigService } = await import('../services/jathre-config.service.js');
 const { default: unifiedWhatsAppService } = await import('../services/whatsapp/unified-whatsapp.service.js');
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
-const { getIncidentDetail } = await import('../controllers/jathre.controller.js');
+const { getIncidentDetail, listIncidents, upsertLocation } = await import('../controllers/jathre.controller.js');
+const { resolveDepartment } = await import('../services/jathre-ticket.service.js');
 const { buildJathreSahayakaFlow, resolveJathrePhone } = await import('../scripts/seed-jathre-flow.js');
 const { default: automationEngine } = await import('../utils/automation-engine.js');
 const { default: automationCache } = await import('../utils/automation-cache.js');
@@ -799,4 +800,119 @@ test('Flow builder seed structure & target number +917411001943 (772106959316644
   assert.ok(routedEvent);
   assert.strictEqual(routedEvent.recipientNumber, '+917411001943');
   assert.strictEqual(eventData._handledByConcierge, true);
+});
+
+test('Department routing & isolation: Police vs Nagarasabha/BBMP vs Admin + Map updates reflect in WhatsApp queries', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  // Verify deterministic department classification
+  assert.strictEqual(resolveDepartment('MISSING_PERSON'), 'POLICE');
+  assert.strictEqual(resolveDepartment('LOST_ITEM'), 'POLICE');
+  assert.strictEqual(resolveDepartment('FOUND_ITEM'), 'POLICE');
+  assert.strictEqual(resolveDepartment('VIOLENCE'), 'POLICE');
+  assert.strictEqual(resolveDepartment('POLICE_ISSUE'), 'POLICE');
+  assert.strictEqual(resolveDepartment('SANITATION'), 'BBMP');
+  assert.strictEqual(resolveDepartment('DRINKING_WATER'), 'BBMP');
+  assert.strictEqual(resolveDepartment('TOILET'), 'BBMP');
+  assert.strictEqual(resolveDepartment('ELECTRICITY'), 'BBMP');
+  assert.strictEqual(resolveDepartment('ROAD_ACCESS'), 'BBMP');
+
+  // Create one Police ticket (Violence via WhatsApp) and one BBMP ticket (Garbage)
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', message: 'There is a fight near stage' });
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', message: 'Two groups fighting near stage' });
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', message: 'Main Stage' });
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', interactiveId: 'js:prob:skip_gps' });
+  await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', interactiveId: 'js:prob:skip_photo' });
+  const rViolence = await h.sendVisitorTurn({ phone: '919800000077', contactId: 'c_dept1', message: '1' });
+  const violenceTicket = h.state.incidents.find((i) => i.ticket_id === rViolence.ticket_id);
+  assert.strictEqual(violenceTicket.category, 'VIOLENCE');
+  assert.strictEqual(violenceTicket.department, 'POLICE');
+
+  await jathreTicketService.createIncident({
+    userId: h.userId,
+    whatsappNumber: '919800000078',
+    category: 'SANITATION',
+    description: 'Garbage pile near east road'
+  });
+
+  // Stub JathreIncident.find / countDocuments for controller listIncidents check
+  const origFind = JathreIncident.find;
+  const origCount = JathreIncident.countDocuments;
+  t.after(() => {
+    JathreIncident.find = origFind;
+    JathreIncident.countDocuments = origCount;
+  });
+  JathreIncident.find = (q) => {
+    const rows = h.state.incidents.filter((inc) => {
+      if (q.$or) {
+        const matchesOr = q.$or.some((branch) => {
+          if (branch.department) return inc.department === branch.department;
+          if (branch.category?.$in) return branch.category.$in.includes(inc.category);
+          return false;
+        });
+        if (!matchesOr) return false;
+      }
+      return true;
+    });
+    return makeQueryMock(rows);
+  };
+  JathreIncident.countDocuments = async () => h.state.incidents.length;
+
+  const callList = async (reqUser, query = {}) => {
+    let body = null;
+    await listIncidents(
+      { user: reqUser, query },
+      { status() { return this; }, json(b) { body = b; return this; } }
+    );
+    return body;
+  };
+
+  const adminAll = await callList({ id: h.userId, owner_id: h.userId, role: 'user' });
+  assert.strictEqual(adminAll.data.length, 2);
+
+  const policeOnly = await callList({ id: 'u_pol', owner_id: h.userId, role: 'agent', role_key: 'police' });
+  assert.strictEqual(policeOnly.data.length, 1);
+  assert.strictEqual(policeOnly.data[0].department, 'POLICE');
+
+  const bbmpOnly = await callList({ id: 'u_bbmp', owner_id: h.userId, role: 'agent', role_key: 'bbmp' });
+  assert.strictEqual(bbmpOnly.data.length, 1);
+  assert.strictEqual(bbmpOnly.data[0].department, 'BBMP');
+
+  // Admin adds a verified Toilet Point on the map -> visitor WhatsApp Location query immediately shows it!
+  const origLocCreate = JathreLocation.create;
+  t.after(() => { JathreLocation.create = origLocCreate; });
+  JathreLocation.create = async (doc) => {
+    const created = { _id: `loc_${h.state.locations.length + 1}`, ...doc };
+    h.state.locations.push(created);
+    return created;
+  };
+
+  let savedLocBody = null;
+  await upsertLocation(
+    {
+      params: {},
+      user: { id: h.userId, owner_id: h.userId, role: 'user', name: 'Admin' },
+      body: {
+        name: 'East Gate Public Toilet',
+        category: 'toilets',
+        landmark: 'Near East Entry Arch',
+        latitude: 13.1005,
+        longitude: 77.3931,
+        verified: true
+      }
+    },
+    { status() { return this; }, json(b) { savedLocBody = b; return this; } }
+  );
+  assert.strictEqual(savedLocBody.success, true);
+
+  await h.sendVisitorTurn({ phone: '919800000079', contactId: 'c_loc1', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000079', contactId: 'c_loc1', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000079', contactId: 'c_loc1', message: '4' }); // Location & Directions
+  const rLoc = await h.sendVisitorTurn({ phone: '919800000079', contactId: 'c_loc1', message: '4' }); // Toilets
+  assert.strictEqual(rLoc.action, 'loc_displayed');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('East Gate Public Toilet'));
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('13.1005,77.3931'));
 });

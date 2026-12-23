@@ -7,8 +7,8 @@ export const jathreApi = baseApi
   })
   .injectEndpoints({
     endpoints: (builder) => ({
-      getJathreOverview: builder.query<any, void>({
-        query: () => ({ url: "/jathre/overview", method: "GET" }),
+      getJathreOverview: builder.query<any, Record<string, any> | void>({
+        query: (params) => ({ url: "/jathre/overview", method: "GET", params: params || {} }),
         providesTags: ["JathreOverview"],
       }),
       getJathreIncidents: builder.query<any, Record<string, any> | void>({
@@ -59,8 +59,8 @@ export const jathreApi = baseApi
         query: (id) => ({ url: `/jathre/locations/${id}`, method: "DELETE" }),
         invalidatesTags: ["JathreLocations"],
       }),
-      getJathreAnalytics: builder.query<any, void>({
-        query: () => ({ url: "/jathre/analytics", method: "GET" }),
+      getJathreAnalytics: builder.query<any, Record<string, any> | void>({
+        query: (params) => ({ url: "/jathre/analytics", method: "GET", params: params || {} }),
         providesTags: ["JathreAnalytics"],
       }),
       getJathreConfig: builder.query<any, void>({
@@ -87,6 +87,14 @@ export const jathreApi = baseApi
         query: () => ({ url: "/jathre/retention/purge", method: "POST" }),
         invalidatesTags: ["JathreIncidents", "JathreOverview", "JathreAnalytics"],
       }),
+      getJathreAccessAccounts: builder.query<any, void>({
+        query: () => ({ url: "/jathre/access-accounts", method: "GET" }),
+        providesTags: ["JathreConfig"],
+      }),
+      upsertJathreAccessAccount: builder.mutation<any, Record<string, any>>({
+        query: (body) => ({ url: "/jathre/access-accounts", method: "POST", body }),
+        invalidatesTags: ["JathreConfig"],
+      }),
     }),
   });
 
@@ -110,4 +118,6 @@ export const {
   useGetJathreQrOnboardingQuery,
   useTestJathreBotTurnMutation,
   usePurgeJathreExpiredMutation,
+  useGetJathreAccessAccountsQuery,
+  useUpsertJathreAccessAccountMutation,
 } = jathreApi;

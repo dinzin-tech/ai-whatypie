@@ -13,8 +13,13 @@ export const JATHRE_CATEGORIES = [
   'MISSING_PERSON',
   'MEDICAL',
   'PARKING',
-  'GENERAL'
+  'GENERAL',
+  'VIOLENCE',
+  'POLICE_ISSUE',
+  'BBMP_ISSUE'
 ];
+
+export const JATHRE_DEPARTMENTS = ['POLICE', 'BBMP', 'MEDICAL', 'GENERAL'];
 
 export const JATHRE_STATUSES = [
   'NEW',
@@ -72,6 +77,12 @@ const jathreIncidentSchema = new mongoose.Schema({
     type: String,
     enum: JATHRE_CATEGORIES,
     required: true,
+    index: true
+  },
+  department: {
+    type: String,
+    enum: JATHRE_DEPARTMENTS,
+    default: 'GENERAL',
     index: true
   },
   subcategory: {

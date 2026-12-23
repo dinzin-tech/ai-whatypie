@@ -1663,5 +1663,7 @@
   "segment_success_deleted": "Segment deleted successfully",
   "segment_success_bulk_deleted": "{{count}} segments deleted successfully",
   "pipeline_created_success": "Pipeline created successfully",
-  "jathre_sahayaka": "Jathre Sahayaka"
+  "jathre_sahayaka": "Jathre Admin Desk",
+  "jathre_police_desk": "Police Desk",
+  "jathre_bbmp_desk": "Nagarasabha / BBMP"
 }

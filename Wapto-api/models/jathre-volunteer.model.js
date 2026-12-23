@@ -7,7 +7,9 @@ export const JATHRE_TEAMS = [
   'Medical Liaison',
   'Lost & Found Team',
   'General Support Team',
-  'Emergency Response Liaison'
+  'Emergency Response Liaison',
+  'Police Liaison',
+  'Nagarasabha / BBMP Team'
 ];
 
 export const JATHRE_AVAILABILITIES = ['available', 'busy', 'offline'];

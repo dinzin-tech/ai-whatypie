@@ -73,7 +73,8 @@ export const PROBLEM_CATEGORIES = [
   { key: 'CROWD_CONGESTION', num: '4', en: 'Crowd Congestion', kn: 'ಜನಸಂದಣಿ' },
   { key: 'ROAD_ACCESS', num: '5', en: 'Road / Entrance Access', kn: 'ರಸ್ತೆ / ಪ್ರವೇಶ ದ್ವಾರ' },
   { key: 'ELECTRICITY', num: '6', en: 'Electricity / Streetlights', kn: 'ವಿದ್ಯುತ್ / ಬೀದಿ ದೀಪ' },
-  { key: 'OTHER', num: '7', en: 'Other', kn: 'ಇತರೆ' }
+  { key: 'VIOLENCE', num: '7', en: 'Violence / Safety / Police', kn: 'ಹಿಂಸೆ / ಗಲಾಟೆ / ಪೊಲೀಸ್ ಸಹಾಯ' },
+  { key: 'OTHER', num: '8', en: 'Other', kn: 'ಇತರೆ' }
 ];
 
 export const LOCATION_CATEGORIES = [

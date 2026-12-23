@@ -6,8 +6,8 @@ import { useGetJathreAnalyticsQuery } from "@/src/redux/api/jathreApi";
 
 const Chart = dynamic(() => import("react-apexcharts"), { ssr: false });
 
-export default function JathreAnalyticsTab() {
-  const { data, isLoading } = useGetJathreAnalyticsQuery();
+export default function JathreAnalyticsTab({ departmentScope = null }: { departmentScope?: "POLICE" | "BBMP" | null }) {
+  const { data, isLoading } = useGetJathreAnalyticsQuery(departmentScope ? { department: departmentScope } : {});
   const a = data?.data;
 
   if (isLoading) {
@@ -22,7 +22,6 @@ export default function JathreAnalyticsTab() {
 
   return (
     <div className="space-y-6">
-      {/* Top Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="rounded-xl border border-emerald-200 bg-white p-4">
           <div className="text-xs text-slate-500">Average Resolution Time</div>
@@ -43,7 +42,6 @@ export default function JathreAnalyticsTab() {
         </div>
       </div>
 
-      {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-xl border border-emerald-200 bg-white p-4">
           <h4 className="text-sm font-bold text-slate-900 mb-3">Reports by Category</h4>
@@ -113,7 +111,6 @@ export default function JathreAnalyticsTab() {
         </div>
       </div>
 
-      {/* Volunteer Workload */}
       <div className="rounded-xl border border-emerald-200 bg-white p-4">
         <h4 className="text-sm font-bold text-slate-900 mb-3">Volunteer Workload</h4>
         {workload.length === 0 ? (

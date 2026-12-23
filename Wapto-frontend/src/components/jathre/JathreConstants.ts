@@ -12,7 +12,19 @@ export const JATHRE_CATEGORIES = [
   "MEDICAL",
   "PARKING",
   "GENERAL",
+  "VIOLENCE",
+  "POLICE_ISSUE",
+  "BBMP_ISSUE",
 ] as const;
+
+export const JATHRE_DEPARTMENTS = ["POLICE", "BBMP", "MEDICAL", "GENERAL"] as const;
+
+export const DEPARTMENT_BADGE_MAP: Record<string, string> = {
+  POLICE: "bg-blue-100 text-blue-900 border-blue-300",
+  BBMP: "bg-teal-100 text-teal-900 border-teal-300",
+  MEDICAL: "bg-rose-100 text-rose-900 border-rose-300",
+  GENERAL: "bg-slate-100 text-slate-800 border-slate-300",
+};
 
 export const JATHRE_STATUSES = [
   "NEW",
@@ -34,6 +46,8 @@ export const JATHRE_TEAMS = [
   "Lost & Found Team",
   "General Support Team",
   "Emergency Response Liaison",
+  "Police Liaison",
+  "Nagarasabha / BBMP Team",
 ] as const;
 
 export const JATHRE_LOCATION_CATEGORIES = [

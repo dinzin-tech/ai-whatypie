@@ -2,27 +2,40 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, Printer, QrCode, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
+import { Activity, KeyRound, Printer, QrCode, RefreshCw, ShieldAlert, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import {
+  useGetJathreAccessAccountsQuery,
   useGetJathreConfigQuery,
   useGetJathreQrOnboardingQuery,
   usePurgeJathreExpiredMutation,
   useRunJathreHealthCheckMutation,
   useUpdateJathreConfigMutation,
+  useUpsertJathreAccessAccountMutation,
 } from "@/src/redux/api/jathreApi";
 
 export default function JathreSetupQrTab() {
   const { data: configRes } = useGetJathreConfigQuery();
   const { data: qrRes, refetch: refetchQr } = useGetJathreQrOnboardingQuery();
+  const { data: accessRes } = useGetJathreAccessAccountsQuery();
   const [updateConfig, { isLoading: saving }] = useUpdateJathreConfigMutation();
   const [runHealthCheck, { isLoading: checking }] = useRunJathreHealthCheckMutation();
   const [purgeExpired, { isLoading: purging }] = usePurgeJathreExpiredMutation();
+  const [upsertAccess, { isLoading: savingAccess }] = useUpsertJathreAccessAccountMutation();
 
   const cfg = configRes?.data?.config;
   const health = configRes?.data?.health;
   const phoneNumbers = configRes?.data?.phone_numbers || [];
   const qr = qrRes?.data;
+  const accessAccounts = accessRes?.data || [];
+
+  const [accessForm, setAccessForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    phone: "",
+    desk: "POLICE",
+  });
 
   const [form, setForm] = useState({
     project_name: "Jathre Sahayaka",
@@ -80,6 +93,17 @@ export default function JathreSetupQrTab() {
       toast.success(`Purged ${res?.data?.deleted_incidents || 0} expired incidents & ${res?.data?.deleted_sessions || 0} old sessions`);
     } catch {
       toast.error("Purge failed");
+    }
+  };
+
+  const handleSaveAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await upsertAccess(accessForm).unwrap();
+      toast.success(`${res?.data?.desk} access ready for ${res?.data?.email}`);
+      setAccessForm({ name: "", email: "", password: "", phone: "", desk: "POLICE" });
+    } catch (err: any) {
+      toast.error(err?.data?.message || "Failed to provision access account");
     }
   };
 
@@ -190,6 +214,95 @@ export default function JathreSetupQrTab() {
           </div>
         )}
       </form>
+
+      {/* Department & Admin Access Provisioning */}
+      <div className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4 print:hidden">
+        <div className="flex items-center gap-2 border-b border-emerald-100 pb-3">
+          <KeyRound size={18} className="text-emerald-700" />
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Department & Admin Desk Logins</h3>
+            <p className="text-xs text-slate-500">
+              Create dedicated logins for <strong>Police Desk</strong> (sees Missing, Lost & Found, Violence only), <strong>Nagarasabha / BBMP Desk</strong> (sees Garbage, Water, Toilets, Lights, Roads only), or <strong>Jathre Admin</strong>.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveAccess} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
+          <select
+            value={accessForm.desk}
+            onChange={(e) => setAccessForm((f) => ({ ...f, desk: e.target.value }))}
+            className="px-3 py-2 border border-emerald-200 rounded-lg bg-white font-semibold"
+          >
+            <option value="POLICE">Police Desk</option>
+            <option value="BBMP">Nagarasabha / BBMP</option>
+            <option value="ADMIN">Jathre Admin</option>
+          </select>
+          <input
+            required
+            placeholder="Officer / Admin Name"
+            value={accessForm.name}
+            onChange={(e) => setAccessForm((f) => ({ ...f, name: e.target.value }))}
+            className="px-3 py-2 border border-emerald-200 rounded-lg"
+          />
+          <input
+            required
+            type="email"
+            placeholder="Login Email"
+            value={accessForm.email}
+            onChange={(e) => setAccessForm((f) => ({ ...f, email: e.target.value }))}
+            className="px-3 py-2 border border-emerald-200 rounded-lg"
+          />
+          <input
+            type="password"
+            placeholder="Password (min 6 chars)"
+            value={accessForm.password}
+            onChange={(e) => setAccessForm((f) => ({ ...f, password: e.target.value }))}
+            className="px-3 py-2 border border-emerald-200 rounded-lg"
+          />
+          <input
+            placeholder="Phone (Optional)"
+            value={accessForm.phone}
+            onChange={(e) => setAccessForm((f) => ({ ...f, phone: e.target.value }))}
+            className="px-3 py-2 border border-emerald-200 rounded-lg"
+          />
+          <button
+            type="submit"
+            disabled={savingAccess}
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 flex items-center justify-center gap-1.5"
+          >
+            <UserPlus size={14} /> {savingAccess ? "Saving..." : "Create / Update"}
+          </button>
+        </form>
+
+        {accessAccounts.length > 0 && (
+          <div className="overflow-x-auto border border-emerald-100 rounded-lg">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold text-emerald-900 uppercase">
+                  <th className="py-2 px-3">Desk</th>
+                  <th className="py-2 px-3">Name</th>
+                  <th className="py-2 px-3">Login Email</th>
+                  <th className="py-2 px-3">Role Key</th>
+                  <th className="py-2 px-3">Last Login</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-50">
+                {accessAccounts.map((acc: any) => (
+                  <tr key={acc._id}>
+                    <td className="py-2 px-3 font-bold text-emerald-900">{acc.desk}</td>
+                    <td className="py-2 px-3 text-slate-900">{acc.name}</td>
+                    <td className="py-2 px-3 font-mono text-slate-700">{acc.email}</td>
+                    <td className="py-2 px-3 text-slate-600">{acc.role_key || acc.role}</td>
+                    <td className="py-2 px-3 text-slate-500">
+                      {acc.last_login ? new Date(acc.last_login).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "Never"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {/* QR Code & Printable Poster */}
       <div className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4">

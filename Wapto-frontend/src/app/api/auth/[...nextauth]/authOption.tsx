@@ -12,6 +12,7 @@ declare module "next-auth" {
     user: {
       id: string;
       role: string;
+      role_key?: string | null;
     } & DefaultSession["user"];
   }
 }
@@ -20,6 +21,7 @@ declare module "next-auth/jwt" {
   interface JWT {
     id: string;
     role: string;
+    role_key?: string | null;
     accessToken?: string;
   }
 }
@@ -77,6 +79,7 @@ export const authoption: NextAuthOptions = {
             name: data.user.name,
             email: data.user.email,
             role: data.user.role,
+            role_key: data.user.role_key ?? null,
             accessToken: data.token,
           };
         } catch (error) {
@@ -129,6 +132,7 @@ export const authoption: NextAuthOptions = {
             name: profileData.user.name,
             email: profileData.user.email,
             role: profileData.user.role,
+            role_key: profileData.user.role_key ?? null,
             accessToken: credentials.token,
             isImpersonated: true,
           };
@@ -154,6 +158,7 @@ export const authoption: NextAuthOptions = {
         token.name = user.name;
         token.email = user.email;
         token.role = (user as any).role;
+        token.role_key = (user as any).role_key ?? null;
         token.accessToken = (user as any).accessToken;
         token.isImpersonated = (user as any).isImpersonated ?? false;
       }
@@ -166,6 +171,7 @@ export const authoption: NextAuthOptions = {
         session.user.name = token.name as string;
         session.user.email = token.email as string;
         session.user.role = token.role as string;
+        session.user.role_key = (token.role_key as string | null) ?? null;
         session.accessToken = token.accessToken;
         (session as any).isImpersonated = token.isImpersonated;
       }

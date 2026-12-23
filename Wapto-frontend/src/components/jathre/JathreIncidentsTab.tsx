@@ -12,7 +12,9 @@ import {
   useUpdateJathreIncidentMutation,
 } from "@/src/redux/api/jathreApi";
 import {
+  DEPARTMENT_BADGE_MAP,
   JATHRE_CATEGORIES,
+  JATHRE_DEPARTMENTS,
   JATHRE_PRIORITIES,
   JATHRE_STATUSES,
   PRIORITY_BADGE_MAP,
@@ -20,13 +22,15 @@ import {
 } from "./JathreConstants";
 
 interface IncidentsTabProps {
+  departmentScope?: "POLICE" | "BBMP" | null;
   selectedTicketId: string | null;
   onSelectTicket: (id: string | null) => void;
 }
 
-export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }: IncidentsTabProps) {
+export default function JathreIncidentsTab({ departmentScope = null, selectedTicketId, onSelectTicket }: IncidentsTabProps) {
   const [viewMode, setViewMode] = useState<"table" | "kanban">("table");
   const [filters, setFilters] = useState({
+    department: "",
     category: "",
     priority: "",
     status: "",
@@ -36,7 +40,11 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
   });
   const [showCreateModal, setShowCreateModal] = useState(false);
 
-  const queryParams = Object.fromEntries(Object.entries(filters).filter(([, v]) => Boolean(v)));
+  const effectiveFilters = {
+    ...filters,
+    ...(departmentScope ? { department: departmentScope } : {}),
+  };
+  const queryParams = Object.fromEntries(Object.entries(effectiveFilters).filter(([, v]) => Boolean(v)));
   const { data: incidentsRes, isLoading } = useGetJathreIncidentsQuery(queryParams);
   const { data: volunteersRes } = useGetJathreVolunteersQuery({});
   const { data: detailRes, isFetching: detailLoading } = useGetJathreIncidentDetailQuery(selectedTicketId || "", {
@@ -53,7 +61,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
     whatsapp_number: "",
     visitor_name: "",
     language: "en",
-    category: "SANITATION",
+    category: departmentScope === "POLICE" ? "POLICE_ISSUE" : "SANITATION",
     description: "",
     location_text: "",
     is_immediate_danger: false,
@@ -62,6 +70,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
   const [editState, setEditState] = useState({
     status: "",
     priority: "",
+    department: "",
     assigned_volunteer_id: "",
     internal_note: "",
     resolution_notes: "",
@@ -82,7 +91,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
         whatsapp_number: "",
         visitor_name: "",
         language: "en",
-        category: "SANITATION",
+        category: departmentScope === "POLICE" ? "POLICE_ISSUE" : "SANITATION",
         description: "",
         location_text: "",
         is_immediate_danger: false,
@@ -99,6 +108,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
       const payload: { id: string; [key: string]: any } = { id: detailIncident._id };
       if (editState.status) payload.status = editState.status;
       if (editState.priority) payload.priority = editState.priority;
+      if (editState.department) payload.department = editState.department;
       if (editState.assigned_volunteer_id) payload.assigned_volunteer_id = editState.assigned_volunteer_id;
       if (editState.internal_note.trim()) payload.internal_note = editState.internal_note.trim();
       if (editState.resolution_notes.trim()) payload.resolution_notes = editState.resolution_notes.trim();
@@ -110,6 +120,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
       setEditState({
         status: "",
         priority: "",
+        department: "",
         assigned_volunteer_id: "",
         internal_note: "",
         resolution_notes: "",
@@ -123,7 +134,6 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
 
   return (
     <div className="space-y-4">
-      {/* Filter & Action Toolbar */}
       <div className="rounded-xl border border-emerald-200 bg-white p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[220px]">
@@ -164,7 +174,20 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {!departmentScope && (
+            <select
+              value={filters.department}
+              onChange={(e) => setFilters((f) => ({ ...f, department: e.target.value }))}
+              className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white font-semibold text-emerald-900"
+            >
+              <option value="">All Departments</option>
+              {JATHRE_DEPARTMENTS.map((d) => (
+                <option key={d} value={d}>{d === "BBMP" ? "Nagarasabha / BBMP" : d}</option>
+              ))}
+            </select>
+          )}
+
           <select
             value={filters.category}
             onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value }))}
@@ -213,13 +236,13 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
         </div>
       </div>
 
-      {/* Table View */}
       {viewMode === "table" ? (
         <div className="rounded-xl border border-emerald-200 bg-white shadow-xs overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[760px]">
+          <table className="w-full text-left border-collapse min-w-[820px]">
             <thead>
               <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold uppercase text-emerald-900">
                 <th className="py-3 px-4">Ticket ID</th>
+                <th className="py-3 px-4">Dept</th>
                 <th className="py-3 px-4">Category</th>
                 <th className="py-3 px-4">Priority</th>
                 <th className="py-3 px-4">Status</th>
@@ -230,9 +253,9 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
             </thead>
             <tbody className="divide-y divide-emerald-100 text-xs">
               {isLoading ? (
-                <tr><td colSpan={7} className="p-6 text-center text-slate-500">Loading incidents...</td></tr>
+                <tr><td colSpan={8} className="p-6 text-center text-slate-500">Loading incidents...</td></tr>
               ) : incidents.length === 0 ? (
-                <tr><td colSpan={7} className="p-6 text-center text-slate-500">No matching incidents found.</td></tr>
+                <tr><td colSpan={8} className="p-6 text-center text-slate-500">No matching incidents found.</td></tr>
               ) : (
                 incidents.map((inc: any) => (
                   <tr
@@ -245,6 +268,11 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
                         {inc.is_restricted && <Lock size={12} className="text-red-600" />}
                         {inc.ticket_id}
                       </div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${DEPARTMENT_BADGE_MAP[inc.department || "GENERAL"] || ""}`}>
+                        {inc.department || "GENERAL"}
+                      </span>
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-800">{inc.category}</td>
                     <td className="py-3 px-4">
@@ -274,7 +302,6 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
           </table>
         </div>
       ) : (
-        /* Kanban View */
         <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3 overflow-x-auto pb-2">
           {["NEW", "ASSIGNED", "IN_PROGRESS", "ESCALATED", "RESOLVED"].map((colStatus) => {
             const colItems = incidents.filter((i: any) => i.status === colStatus);
@@ -299,7 +326,12 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
                           {inc.priority}
                         </span>
                       </div>
-                      <p className="text-xs font-semibold text-slate-800">{inc.category}</p>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${DEPARTMENT_BADGE_MAP[inc.department || "GENERAL"] || ""}`}>
+                          {inc.department || "GENERAL"}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-800 truncate">{inc.category}</span>
+                      </div>
                       <p className="text-xs text-slate-600 line-clamp-2">{inc.description}</p>
                       <p className="text-[11px] text-slate-500 truncate">{inc.location_text || "No location"}</p>
                     </div>
@@ -311,14 +343,15 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
         </div>
       )}
 
-      {/* Ticket Detail Modal */}
       {selectedTicketId && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-3 sm:p-6">
           <div className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
             <div className="sticky top-0 bg-emerald-700 text-white px-5 py-4 flex items-center justify-between rounded-t-2xl">
               <div>
                 <h3 className="text-base font-bold font-mono">{detailIncident?.ticket_id || "Loading Ticket..."}</h3>
-                <p className="text-xs text-emerald-100">{detailIncident?.category} • {detailIncident?.assigned_team}</p>
+                <p className="text-xs text-emerald-100">
+                  {detailIncident?.department || "GENERAL"} • {detailIncident?.category} • {detailIncident?.assigned_team}
+                </p>
               </div>
               <button type="button" onClick={() => onSelectTicket(null)} className="p-1.5 hover:bg-emerald-600 rounded-lg">
                 <X size={18} />
@@ -331,7 +364,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
               <div className="p-5 space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-emerald-50/40 p-4 rounded-xl border border-emerald-100">
                   <div><span className="font-semibold text-slate-500">Visitor WhatsApp:</span> <span className="font-mono text-slate-900">{detailIncident.whatsapp_number}</span></div>
-                  <div><span className="font-semibold text-slate-500">Language:</span> <span className="uppercase text-slate-900">{detailIncident.language}</span></div>
+                  <div><span className="font-semibold text-slate-500">Department:</span> <span className={`px-2 py-0.5 rounded border font-bold ${DEPARTMENT_BADGE_MAP[detailIncident.department || "GENERAL"] || ""}`}>{detailIncident.department || "GENERAL"}</span></div>
                   <div><span className="font-semibold text-slate-500">Priority:</span> <span className={`px-2 py-0.5 rounded border font-semibold ${PRIORITY_BADGE_MAP[detailIncident.priority] || ""}`}>{detailIncident.priority}</span></div>
                   <div><span className="font-semibold text-slate-500">Status:</span> <span className={`px-2 py-0.5 rounded border font-semibold ${STATUS_BADGE_MAP[detailIncident.status] || ""}`}>{detailIncident.status}</span></div>
                   <div className="sm:col-span-2"><span className="font-semibold text-slate-500">Location:</span> <span className="text-slate-900">{detailIncident.location_text || "—"}</span></div>
@@ -344,10 +377,9 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
                   )}
                 </div>
 
-                {/* Update Controls */}
                 <form onSubmit={handleSaveUpdate} className="space-y-3 border border-emerald-200 rounded-xl p-4">
-                  <h4 className="text-sm font-bold text-slate-900">Update Assignment, Status & Notes</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <h4 className="text-sm font-bold text-slate-900">Update Assignment, Department, Status & Notes</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-600 mb-1">Status</label>
                       <select
@@ -368,6 +400,18 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
                         {JATHRE_PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
                       </select>
                     </div>
+                    {!departmentScope && (
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">Department</label>
+                        <select
+                          value={editState.department || detailIncident.department || "GENERAL"}
+                          onChange={(e) => setEditState((s) => ({ ...s, department: e.target.value }))}
+                          className="w-full px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
+                        >
+                          {JATHRE_DEPARTMENTS.map((d) => <option key={d} value={d}>{d}</option>)}
+                        </select>
+                      </div>
+                    )}
                     <div>
                       <label className="block text-xs font-medium text-slate-600 mb-1">Assign Volunteer</label>
                       <select
@@ -439,7 +483,6 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
                   </div>
                 </form>
 
-                {/* Audit Trail */}
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 mb-2">Audit Trail (jathre_incident_logs)</h4>
                   <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -466,7 +509,6 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
         </div>
       )}
 
-      {/* Manual Incident Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
           <form onSubmit={handleCreate} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-lg p-5 space-y-3">
@@ -524,7 +566,7 @@ export default function JathreIncidentsTab({ selectedTicketId, onSelectTicket }:
                 checked={newForm.is_immediate_danger}
                 onChange={(e) => setNewForm((f) => ({ ...f, is_immediate_danger: e.target.checked }))}
               />
-              Immediate danger (Critical priority + Emergency escalation)
+              Immediate danger (Routes to Police / Emergency Escalation)
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 text-xs border rounded-lg">Cancel</button>
