@@ -10,6 +10,7 @@ import {
 } from '../models/index.js';
 import unifiedWhatsAppService from './whatsapp/unified-whatsapp.service.js';
 import jathreTicketService from './jathre-ticket.service.js';
+import jathreConfigService from './jathre-config.service.js';
 import {
   ENTRY_KEYWORDS,
   HANDOVER_KEYWORDS,
@@ -353,10 +354,20 @@ class JathreBotService {
   }
 
   async sendLanguagePrompt(ctx, preferredWelcomeLang = 'en') {
-    const welcomeText = preferredWelcomeLang === 'kn' ? WELCOME_MESSAGES.kn : WELCOME_MESSAGES.en;
+    const baseWelcome = preferredWelcomeLang === 'kn' ? WELCOME_MESSAGES.kn : WELCOME_MESSAGES.en;
+    const portalUrl = jathreConfigService.buildPublicPortalUrl({
+      phone: ctx.visitorPhone,
+      lang: preferredWelcomeLang,
+      config: ctx.cfgDoc
+    });
+    const portalLine = portalUrl
+      ? (preferredWelcomeLang === 'kn'
+        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್ ಸಹಾಯ ಪೋರ್ಟಲ್ (ಸುಲಭ ಫಾರ್ಮ್, ನಕ್ಷೆ & ಟ್ರ್ಯಾಕರ್):*\n${portalUrl}`
+        : `\n\n🌐 *Open Web Help Portal (Easy Forms, Map & Tracker):*\n${portalUrl}`)
+      : '';
     await this.sendButtons(
       ctx,
-      welcomeText,
+      `${baseWelcome}${portalLine}`,
       [
         { id: 'js:lang:kn', title: '1. ಕನ್ನಡ' },
         { id: 'js:lang:en', title: '2. English' }
@@ -367,7 +378,18 @@ class JathreBotService {
 
   async sendMainMenu(ctx, lang) {
     const items = MAIN_MENU_LIST_ITEMS[lang] || MAIN_MENU_LIST_ITEMS.en;
-    const bodyText = MAIN_MENU_TEXT[lang] || MAIN_MENU_TEXT.en;
+    const baseBody = MAIN_MENU_TEXT[lang] || MAIN_MENU_TEXT.en;
+    const portalUrl = jathreConfigService.buildPublicPortalUrl({
+      phone: ctx.visitorPhone,
+      lang,
+      config: ctx.cfgDoc
+    });
+    const portalLine = portalUrl
+      ? (lang === 'kn'
+        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ ತೆರೆಯಿರಿ (ಫಾರ್ಮ್, ನಕ್ಷೆ & ಟಿಕೆಟ್ ಟ್ರ್ಯಾಕರ್):*\n${portalUrl}`
+        : `\n\n🌐 *Open Interactive Website View (Forms, Map & Tracker):*\n${portalUrl}`)
+      : '';
+    const bodyText = `${baseBody}${portalLine}`;
     await this.sendSafe(ctx, {
       messageType: 'interactive',
       interactiveType: 'list',
@@ -519,7 +541,7 @@ class JathreBotService {
     const phoneDoc = await this.resolvePhoneDoc(whatsappPhoneNumberId);
     const contactDoc = contact || (contactId ? await Contact.findById(contactId).lean() : null);
     const visitorName = contactDoc?.name && contactDoc.name !== visitorPhone ? contactDoc.name : '';
-    const cfgDoc = await JathreConfig.findOne({ user_id: userId }).select('messaging_mode').lean().catch(() => null);
+    const cfgDoc = await JathreConfig.findOne({ user_id: userId }).select('messaging_mode public_web_url').lean().catch(() => null);
     const messagingMode =
       phoneDoc?.waba_id?.provider === 'baileys'
         ? 'numbered_text'
@@ -533,7 +555,8 @@ class JathreBotService {
       recipientNumber: recipientNumber || phoneDoc?.display_phone_number || '',
       contactId: contactDoc?._id || contactId || null,
       visitorName,
-      messagingMode
+      messagingMode,
+      cfgDoc
     };
 
     const session = await this.getSession(userId, whatsappPhoneNumberId, visitorPhone, contactDoc);

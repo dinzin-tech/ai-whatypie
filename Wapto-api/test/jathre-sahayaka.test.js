@@ -33,6 +33,7 @@ const { default: jathreConfigService } = await import('../services/jathre-config
 const { default: unifiedWhatsAppService } = await import('../services/whatsapp/unified-whatsapp.service.js');
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
 const { getIncidentDetail, listIncidents, upsertLocation, getIncidentMapPoints } = await import('../controllers/jathre.controller.js');
+const { getPublicInit, getPublicLocations, createPublicIncident, checkPublicTicketStatus } = await import('../controllers/jathre-public.controller.js');
 const { getWorkspaces } = await import('../controllers/workspace.controller.js');
 const { Workspace, WhatsappWaba } = await import('../models/index.js');
 const { resolveDepartment } = await import('../services/jathre-ticket.service.js');
@@ -1267,20 +1268,21 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   // 6. ensureConfig E11000 duplicate-key recovery & volunteer Workspace auto-assignment
   const origCfgCreate = JathreConfig.create;
   const origCfgFindOne2 = JathreConfig.findOne;
-  t.after(() => {
+  try {
+    let findCalls = 0;
+    const fallbackCfg = { _id: 'cfg_dup_ok', user_id: h.userId, whatsapp_phone_number_id: h.phoneMongoId };
+    JathreConfig.findOne = () => makeQueryMock((++findCalls === 1 ? null : fallbackCfg));
+    JathreConfig.create = async () => {
+      const err = new Error('E11000 duplicate key');
+      err.code = 11000;
+      throw err;
+    };
+    const recoveredCfg = await jathreConfigService.ensureConfig(h.userId);
+    assert.strictEqual(recoveredCfg._id, 'cfg_dup_ok');
+  } finally {
     JathreConfig.create = origCfgCreate;
     JathreConfig.findOne = origCfgFindOne2;
-  });
-  let findCalls = 0;
-  const fallbackCfg = { _id: 'cfg_dup_ok', user_id: h.userId, whatsapp_phone_number_id: h.phoneMongoId };
-  JathreConfig.findOne = () => makeQueryMock((++findCalls === 1 ? null : fallbackCfg));
-  JathreConfig.create = async () => {
-    const err = new Error('E11000 duplicate key');
-    err.code = 11000;
-    throw err;
-  };
-  const recoveredCfg = await jathreConfigService.ensureConfig(h.userId);
-  assert.strictEqual(recoveredCfg._id, 'cfg_dup_ok');
+  }
 
   const origWsFind = Workspace.find;
   const origWsCreate = Workspace.create;
@@ -1339,4 +1341,67 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   assert.ok(webMsgs[0].messageText.includes('1. Kannada'));
   assert.ok(webMsgs[1].messageText.includes('How can we help you today?'));
   assert.ok(webMsgs.at(-1).messageText.includes('Reply *0* or *MENU*'));
+
+  // 8. WhatsApp "Hi" -> Public Website Portal link embedded & Public Visitor API endpoints
+  const origPublicEnv = process.env.JATHRE_PUBLIC_URL;
+  const origPhoneFind = WhatsappPhoneNumber.find;
+  process.env.JATHRE_PUBLIC_URL = 'https://jathre.example.com';
+  WhatsappPhoneNumber.find = () => makeQueryMock([h.phoneDoc]);
+  t.after(() => {
+    WhatsappPhoneNumber.find = origPhoneFind;
+    if (origPublicEnv === undefined) delete process.env.JATHRE_PUBLIC_URL;
+    else process.env.JATHRE_PUBLIC_URL = origPublicEnv;
+  });
+
+  await h.sendVisitorTurn({ phone: '919800000096', contactId: 'c_portal1', message: 'Hi' });
+  const portalGreeting = h.state.messagesSent.at(-1).messageText;
+  assert.ok(portalGreeting.includes('https://jathre.example.com/jathre?'));
+  assert.ok(portalGreeting.includes('p=919800000096'));
+  assert.ok(portalGreeting.includes('sig='));
+
+  const urlMatch = portalGreeting.match(/https:\/\/jathre\.example\.com\/jathre\?([^\s]+)/);
+  assert.ok(urlMatch);
+  const parsedQs = new URLSearchParams(urlMatch[1]);
+
+  let initBody = null;
+  await getPublicInit(
+    { query: { p: parsedQs.get('p'), sig: parsedQs.get('sig') } },
+    { status() { return this; }, json(b) { initBody = b; return this; } }
+  );
+  assert.strictEqual(initBody.success, true);
+  assert.strictEqual(initBody.data.verified_phone, '919800000096');
+
+  let pubCreateBody = null;
+  await createPublicIncident(
+    {
+      body: {
+        whatsapp_number: '919800000096',
+        visitor_name: 'Web Visitor',
+        language: 'en',
+        category: 'SANITATION',
+        description: 'Overflowing bin submitted from web portal',
+        location_text: 'West Gate',
+        latitude: 13.1011,
+        longitude: 77.3944
+      }
+    },
+    { status() { return this; }, json(b) { pubCreateBody = b; return this; } }
+  );
+  assert.strictEqual(pubCreateBody.success, true);
+  assert.ok(pubCreateBody.data.ticket_id.startsWith('JSH-'));
+
+  let statusOwnBody = null;
+  await checkPublicTicketStatus(
+    { query: { ticket_id: pubCreateBody.data.ticket_id, phone: '919800000096' } },
+    { status() { return this; }, json(b) { statusOwnBody = b; return this; } }
+  );
+  assert.strictEqual(statusOwnBody.success, true);
+  assert.strictEqual(statusOwnBody.data.category, 'SANITATION');
+
+  let statusOtherCode = 0;
+  await checkPublicTicketStatus(
+    { query: { ticket_id: pubCreateBody.data.ticket_id, phone: '919999999999' } },
+    { status(c) { statusOtherCode = c; return this; }, json() { return this; } }
+  );
+  assert.strictEqual(statusOtherCode, 404);
 });

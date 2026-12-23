@@ -150,6 +150,7 @@ import appointmentRoutes from "./routes/appointment.routes.js";
 import paymentGatewayConfigRoutes from "./routes/payment-gateway-config.routes.js";
 import paymentWebhookRoutes from "./routes/payment-webhook.routes.js";
 import jathreRoutes from "./routes/jathre.routes.js";
+import jathrePublicRoutes from "./routes/jathre-public.routes.js";
 
 
 import { redirectShortLink } from "./controllers/short-link.controller.js";
@@ -268,6 +269,7 @@ app.use("/api/payment-gateways", paymentGatewayConfigRoutes);
 
 app.use("/api/payments", paymentWebhookRoutes);
 app.use("/api/jathre", jathreRoutes);
+app.use("/api/jathre-public", jathrePublicRoutes);
 
 
 

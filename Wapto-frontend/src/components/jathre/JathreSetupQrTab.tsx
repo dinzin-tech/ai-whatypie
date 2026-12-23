@@ -48,6 +48,7 @@ export default function JathreSetupQrTab() {
     configured_whatsapp_number: "",
     ai_enabled: false,
     messaging_mode: "numbered_text",
+    public_web_url: "",
     retention_days: 7,
   });
 
@@ -61,6 +62,7 @@ export default function JathreSetupQrTab() {
         configured_whatsapp_number: cfg.configured_whatsapp_number || "",
         ai_enabled: Boolean(cfg.ai_enabled),
         messaging_mode: cfg.messaging_mode || "numbered_text",
+        public_web_url: cfg.public_web_url || "",
         retention_days: Number(cfg.retention_days || 7),
       });
     }
@@ -207,7 +209,7 @@ export default function JathreSetupQrTab() {
               className="w-full px-3 py-2 border border-emerald-200 rounded-lg"
             />
           </div>
-          <div className="sm:col-span-2">
+          <div>
             <label className="block font-semibold text-slate-700 mb-1">WhatsApp Reply Format (Web &amp; Mobile Compatibility)</label>
             <select
               value={form.messaging_mode}
@@ -217,6 +219,15 @@ export default function JathreSetupQrTab() {
               <option value="numbered_text">WhatsApp Web &amp; Mobile Numbered Text (1-9 Replies — Recommended, 100% Reliable)</option>
               <option value="interactive">Meta Cloud API Interactive Lists &amp; Buttons (Mobile Only)</option>
             </select>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Public Visitor Website Base URL (Sent in WhatsApp &ldquo;Hi&rdquo; Reply)</label>
+            <input
+              placeholder="e.g. https://app.whatypie.com"
+              value={form.public_web_url}
+              onChange={(e) => setForm((f) => ({ ...f, public_web_url: e.target.value }))}
+              className="w-full px-3 py-2 border border-emerald-200 rounded-lg"
+            />
           </div>
         </div>
 

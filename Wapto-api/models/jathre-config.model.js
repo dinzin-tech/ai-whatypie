@@ -69,6 +69,11 @@ const jathreConfigSchema = new mongoose.Schema({
     enum: ['numbered_text', 'interactive'],
     default: 'numbered_text'
   },
+  public_web_url: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   retention_days: {
     type: Number,
     default: 7,

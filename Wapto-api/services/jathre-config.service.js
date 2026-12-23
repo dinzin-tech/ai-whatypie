@@ -1,4 +1,5 @@
 import axios from 'axios';
+import crypto from 'crypto';
 import QRCode from 'qrcode';
 import {
   JathreConfig,
@@ -193,13 +194,63 @@ class JathreConfigService {
       }
     });
 
+    const portalBase = this.resolvePublicPortalBaseUrl(config);
+    const portalUrl = portalBase ? `${portalBase}/jathre` : '';
+
     return {
       ready: true,
       waUrl,
+      portalUrl,
       displayNumber: `+${waDigits}`,
       qrDataUrl,
       config
     };
+  }
+
+  resolvePublicPortalBaseUrl(config = null) {
+    const candidates = [
+      config?.public_web_url,
+      process.env.JATHRE_PUBLIC_URL,
+      process.env.FRONTEND_URL,
+      process.env.NEXTAUTH_URL,
+      process.env.APP_URL
+    ]
+      .map((u) => String(u || '').trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+
+    if (candidates.length === 0) return '';
+    const nonLocal = candidates.find((u) => !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u));
+    return (nonLocal || candidates[0]).replace(/\/api$/i, '').replace(/\/+$/, '');
+  }
+
+  signVisitorPhone(phone) {
+    const digits = normalizeStoredPhone(phone);
+    if (!digits) return '';
+    const secret = process.env.JWT_SECRET || process.env.ENCRYPTION_KEY || 'jathre-public-secret';
+    return crypto.createHmac('sha256', secret).update(digits).digest('hex').slice(0, 16);
+  }
+
+  verifyVisitorPhoneSignature(phone, sig) {
+    const digits = normalizeStoredPhone(phone);
+    if (!digits || !sig) return false;
+    const expected = this.signVisitorPhone(digits);
+    const a = Buffer.from(String(expected));
+    const b = Buffer.from(String(sig).trim());
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  buildPublicPortalUrl({ phone = '', lang = 'en', config = null } = {}) {
+    const base = this.resolvePublicPortalBaseUrl(config);
+    if (!base) return '';
+    const params = new URLSearchParams();
+    params.set('lang', lang === 'kn' ? 'kn' : 'en');
+    const digits = normalizeStoredPhone(phone);
+    if (digits) {
+      params.set('p', digits);
+      const sig = this.signVisitorPhone(digits);
+      if (sig) params.set('sig', sig);
+    }
+    return `${base}/jathre?${params.toString()}`;
   }
 }
 

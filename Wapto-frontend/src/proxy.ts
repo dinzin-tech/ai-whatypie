@@ -26,6 +26,8 @@ export default withAuth(
           pathname === "/" ||
           pathname === "/landing" ||
           pathname === "/index.html" ||
+          pathname === "/jathre" ||
+          pathname.startsWith("/jathre/") ||
           pathname.startsWith("/socket.io") ||
           pathname.startsWith(ROUTES.Login) ||
           pathname.startsWith("/auth");
