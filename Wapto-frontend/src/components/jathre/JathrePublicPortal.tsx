@@ -21,6 +21,7 @@ import {
   ShieldAlert,
   UserCheck,
 } from "lucide-react";
+import { resolveUploadsUrl } from "@/src/lib/storage-url";
 
 type Lang = "en" | "kn";
 type ViewMode =
@@ -285,7 +286,7 @@ export default function JathrePublicPortal() {
           <input
             required
             type="tel"
-            placeholder="e.g. 9876543210 or 919876543210"
+            placeholder={t("e.g. 9876543210 or 919876543210", "ಉದಾ: 9876543210")}
             value={visitorPhone}
             onChange={(e) => setVisitorPhone(e.target.value)}
             className="w-full px-3 py-2 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -331,7 +332,7 @@ export default function JathrePublicPortal() {
   );
 
   const PhotoUploadControl = (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       <label className="block text-xs font-semibold text-slate-700">
         {t("Upload Photo (Optional)", "ಫೋಟೋ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ (ಐಚ್ಛಿಕ)")}
       </label>
@@ -342,9 +343,17 @@ export default function JathrePublicPortal() {
           <input type="file" accept="image/*" capture="environment" className="hidden" onChange={handlePhotoUpload} />
         </label>
         {photoUrl && (
-          <span className="text-xs font-semibold text-emerald-700">
-            ✓ {t("Photo attached", "ಫೋಟೋ ಲಗತ್ತಿಸಲಾಗಿದೆ")}
-          </span>
+          <div className="flex items-center gap-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={photoUrl.startsWith("http") ? photoUrl : resolveUploadsUrl(photoUrl)}
+              alt="Preview"
+              className="w-12 h-12 rounded-lg object-cover border border-emerald-300 bg-white"
+            />
+            <span className="text-xs font-semibold text-emerald-700">
+              ✓ {t("Photo attached", "ಫೋಟೋ ಲಗತ್ತಿಸಲಾಗಿದೆ")}
+            </span>
+          </div>
         )}
       </div>
     </div>
@@ -368,10 +377,16 @@ export default function JathrePublicPortal() {
             )}
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-extrabold truncate">
-                {initData?.project_name || "Jathre Sahayaka"} – Powered by WhatyPie
+                {t(
+                  `${initData?.project_name || "Jathre Sahayaka"} – Powered by WhatyPie`,
+                  "ಜಾತ್ರೆ ಸಹಾಯಕ – WhatyPie ಸಹಯೋಗದೊಂದಿಗೆ"
+                )}
               </h1>
               <p className="text-[11px] text-emerald-100 truncate">
-                {initData?.event_name || "Nelamangala Kadlekai Jathre"} • {initData?.location_label || "Nelamangala, Karnataka"}
+                {t(
+                  `${initData?.event_name || "Nelamangala Kadlekai Jathre"} • ${initData?.location_label || "Nelamangala, Karnataka"}`,
+                  "ನೆಲಮಂಗಲ ಕಡಲೆಕಾಯಿ ಜಾತ್ರೆ • ನೆಲಮಂಗಲ, ಕರ್ನಾಟಕ"
+                )}
               </p>
             </div>
           </div>
@@ -535,13 +550,13 @@ export default function JathrePublicPortal() {
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 {t("Location or Nearest Landmark *", "ಸ್ಥಳ ಅಥವಾ ಹತ್ತಿರದ ಗುರುತು (Landmark) *")}
               </label>
-              <input
-                required
-                value={probLoc}
-                onChange={(e) => setProbLoc(e.target.value)}
-                placeholder={t("e.g. Near Main Temple Arch / East Water Tank", "ಉದಾ: ಮುಖ್ಯ ದೇವಸ್ಥಾನದ ಗೇಟ್ ಹತ್ತಿರ")}
-                className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg"
-              />
+            <input
+              required
+              placeholder={t("e.g. Near Main Temple Gate", "ಉದಾ: ಮುಖ್ಯ ದೇವಸ್ಥಾನದ ಗೇಟ್ ಹತ್ತಿರ")}
+              value={probLoc}
+              onChange={(e) => setProbLoc(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg"
+            />
             </div>
             {PhotoUploadControl}
             <label className="flex items-center gap-2 text-xs font-semibold text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
@@ -650,7 +665,7 @@ export default function JathrePublicPortal() {
           >
             <div className="rounded-xl bg-red-600 text-white p-3.5 text-xs space-y-1">
               <div className="font-extrabold text-sm flex items-center gap-1.5">
-                <PhoneCall size={16} /> CRITICAL: {t("Missing Person / Child Emergency", "ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ ತುರ್ತು ವರದಿ")}
+                <PhoneCall size={16} /> {t("CRITICAL: Missing Person / Child Emergency", "ಅತ್ಯಂತ ತುರ್ತು: ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ ವರದಿ")}
               </div>
               <p>
                 {t(
@@ -872,7 +887,7 @@ export default function JathrePublicPortal() {
             <form onSubmit={handleCheckStatus} className="space-y-3">
               <input
                 required
-                placeholder="Ticket ID (e.g. JSH-20261223-0001)"
+                placeholder={t("Ticket ID (e.g. JSH-20261223-0001)", "ಟಿಕೆಟ್ ಸಂಖ್ಯೆ (ಉದಾ: JSH-20261223-0001)")}
                 value={statusTicketId}
                 onChange={(e) => setStatusTicketId(e.target.value.toUpperCase())}
                 className="w-full px-3 py-2 text-xs font-mono border border-emerald-200 rounded-lg"
@@ -951,7 +966,10 @@ export default function JathrePublicPortal() {
       </main>
 
       <footer className="py-3 text-center text-[11px] text-slate-500 border-t border-emerald-100 bg-white">
-        {initData?.powered_by || "Jathre Sahayaka – Powered by WhatyPie"}
+        {t(
+          initData?.powered_by || "Jathre Sahayaka – Powered by WhatyPie",
+          "ಜಾತ್ರೆ ಸಹಾಯಕ – WhatyPie ಸಹಯೋಗದೊಂದಿಗೆ"
+        )}
       </footer>
     </div>
   );

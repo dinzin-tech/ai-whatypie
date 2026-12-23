@@ -22,7 +22,8 @@ import {
   purgeExpiredData,
   listAccessAccounts,
   upsertAccessAccount,
-  checkStorageBucket
+  checkStorageBucket,
+  proxyIncidentPhoto
 } from '../controllers/jathre.controller.js';
 
 const router = express.Router();
@@ -77,5 +78,6 @@ router.post('/retention/purge', purgeExpiredData);
 router.get('/access-accounts', listAccessAccounts);
 router.post('/access-accounts', upsertAccessAccount);
 router.post('/storage/check', checkStorageBucket);
+router.get('/media/:mediaId', proxyIncidentPhoto);
 
 export default router;

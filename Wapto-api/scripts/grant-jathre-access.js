@@ -118,8 +118,8 @@ async function main() {
     if (user) {
       user.role_id = roleDoc._id;
       user.role_key = roleKeyMap[desk];
-      if (teamId) user.team_id = teamId;
-      if (targetRoleName === 'agent' && ownerId) user.created_by = ownerId;
+      user.team_id = teamId || null;
+      user.created_by = targetRoleName === 'agent' && ownerId ? ownerId : null;
       if (name) user.name = name;
       if (password) user.password = await bcrypt.hash(password, 10);
       user.status = true;

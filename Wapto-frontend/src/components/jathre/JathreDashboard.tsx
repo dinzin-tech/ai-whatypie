@@ -43,12 +43,14 @@ const VOLUNTEER_TABS = [
 
 export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLICE" | "BBMP" }) {
   const { user } = useAppSelector((state) => state.auth);
+  const baseRole = String(user?.role || "").toLowerCase();
   const roleKey = String(user?.role_key || "").toLowerCase();
-  const isLockedPolice = roleKey === "police";
-  const isLockedBbmp = roleKey === "bbmp" || roleKey === "nagarasabha";
-  const isVolunteerOnly = roleKey === "jathre_volunteer";
+  const isBaseAdmin = baseRole === "user" || baseRole === "super_admin";
+  const isLockedPolice = !isBaseAdmin && roleKey === "police";
+  const isLockedBbmp = !isBaseAdmin && (roleKey === "bbmp" || roleKey === "nagarasabha");
+  const isVolunteerOnly = !isBaseAdmin && roleKey === "jathre_volunteer";
   const effectiveMode: "ALL" | "POLICE" | "BBMP" = isLockedPolice ? "POLICE" : isLockedBbmp ? "BBMP" : mode;
-  const isAdminUser = !isLockedPolice && !isLockedBbmp && !isVolunteerOnly;
+  const isAdminUser = isBaseAdmin || (!isLockedPolice && !isLockedBbmp && !isVolunteerOnly);
 
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
@@ -109,9 +111,9 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
         };
 
   return (
-    <div className="min-h-screen bg-emerald-50/40 p-3 sm:p-6 space-y-5">
+    <div className="min-h-screen bg-emerald-50/40 p-2.5 sm:p-6 space-y-4 sm:space-y-5 overflow-x-hidden">
       {/* Header */}
-      <div className={`rounded-2xl bg-gradient-to-r ${headerConfig.gradient} text-white p-5 shadow-sm print:hidden`}>
+      <div className={`rounded-2xl bg-gradient-to-r ${headerConfig.gradient} text-white p-3.5 sm:p-5 shadow-sm print:hidden`}>
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -167,7 +169,7 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
         </div>
 
         {/* Mobile-first Horizontal Tab Bar */}
-        <div className="mt-4 flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="mt-3 sm:mt-4 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar -mx-1 px-1">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -176,7 +178,7 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                className={`px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                   active ? "bg-white text-slate-900 shadow-xs" : "bg-black/20 text-white hover:bg-black/30"
                 }`}
               >

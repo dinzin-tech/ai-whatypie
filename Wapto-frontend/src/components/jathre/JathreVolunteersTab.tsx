@@ -164,8 +164,58 @@ export default function JathreVolunteersTab() {
         })}
       </div>
 
-      {/* Volunteers Table */}
-      <div className="rounded-xl border border-emerald-200 bg-white shadow-xs overflow-x-auto">
+      {/* Volunteers Mobile Cards */}
+      <div className="md:hidden space-y-2.5">
+        {isLoading ? (
+          <div className="rounded-xl border border-emerald-200 bg-white p-6 text-center text-xs text-slate-500">Loading volunteers...</div>
+        ) : volunteers.length === 0 ? (
+          <div className="rounded-xl border border-emerald-200 bg-white p-6 text-center text-xs text-slate-500">No volunteers registered yet.</div>
+        ) : (
+          volunteers.map((v: any) => (
+            <div key={v._id} className="rounded-xl border border-emerald-200 bg-white p-3.5 space-y-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-mono text-[11px] font-bold text-emerald-900">{v.volunteer_id}</div>
+                  <div className="text-sm font-bold text-slate-900">{v.name}</div>
+                  <div className="text-slate-600">{v.team} • {v.role}</div>
+                  <div className="font-mono text-slate-500 mt-0.5">{v.phone}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openEdit(v)}
+                  className="p-2 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg"
+                >
+                  <Edit2 size={14} />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-emerald-100">
+                <select
+                  value={v.availability}
+                  onChange={(e) => handleQuickPatch(v._id, { availability: e.target.value })}
+                  className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+                >
+                  <option value="available">Available</option>
+                  <option value="busy">Busy</option>
+                  <option value="offline">Offline</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleQuickPatch(v._id, { active: !v.active })}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    v.active ? "bg-emerald-100 text-emerald-800 border-emerald-300" : "bg-slate-100 text-slate-600 border-slate-300"
+                  }`}
+                >
+                  {v.active ? "Active" : "Inactive"}
+                </button>
+                <span className="font-bold text-slate-800">Tickets: {v.assigned_ticket_count ?? 0}</span>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Volunteers Table (Desktop) */}
+      <div className="hidden md:block rounded-xl border border-emerald-200 bg-white shadow-xs overflow-x-auto">
         <table className="w-full text-left border-collapse min-w-[700px]">
           <thead>
             <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold uppercase text-emerald-900">
@@ -310,7 +360,27 @@ export default function JathreVolunteersTab() {
               <KeyRound size={13} /> New / Update Login
             </button>
           </div>
-          <div className="overflow-x-auto border border-emerald-100 rounded-lg">
+          <div className="md:hidden divide-y divide-emerald-100 border border-emerald-100 rounded-lg">
+            {accessAccounts.map((acc: any) => (
+              <div key={acc._id} className="p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-emerald-950">{acc.name}</span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold text-[10px]">{acc.desk}</span>
+                </div>
+                <div className="font-mono text-slate-600 break-all">{acc.email}</div>
+                <div className="text-[11px] text-slate-500">
+                  {acc.desk === "VOLUNTEER"
+                    ? "Jathre Sahayaka + Chat Only"
+                    : acc.desk === "POLICE"
+                    ? "Police Desk Only"
+                    : acc.desk === "BBMP"
+                    ? "BBMP / Nagarasabha Only"
+                    : "Full Admin"}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto border border-emerald-100 rounded-lg">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold text-emerald-900 uppercase">
@@ -351,7 +421,7 @@ export default function JathreVolunteersTab() {
               <button type="button" onClick={() => setAccessModalOpen(false)}><X size={18} /></button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Creates or updates a login and automatically links your Workspace + WABA so agents never see &ldquo;No Workspaces Assigned&rdquo;.
+              Creates or updates a separate volunteer/officer login and auto-assigns your Workspace + WABA. Do not enter your main Admin email under Volunteer — use a separate email (e.g. volunteer2@jathre.local).
             </p>
             <select
               value={accessForm.desk}

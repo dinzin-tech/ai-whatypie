@@ -48,7 +48,7 @@ export const MAIN_MENU_LIST_ITEMS = {
   kn: [
     { id: 'js:menu:1', title: '1. ಸಮಸ್ಯೆ ವರದಿ ಮಾಡಿ', description: 'ಕಸ, ನೀರು, ಶೌಚಾಲಯ, ಜನಸಂದಣಿ, ವಿದ್ಯುತ್' },
     { id: 'js:menu:2', title: '2. ಕಳೆದುಹೋದ/ಸಿಕ್ಕ ವಸ್ತು', description: 'ಕಳೆದುಹೋದ ಅಥವಾ ಸಿಕ್ಕ ವಸ್ತುಗಳ ಮಾಹಿತಿ' },
-    { id: 'js:menu:3', title: '3. ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ', description: 'ತುರ್ತು ಮಾನವ ಸಹಾಯ (CRITICAL)' },
+    { id: 'js:menu:3', title: '3. ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ', description: 'ತುರ್ತು ಮಾನವ ಸಹಾಯ' },
     { id: 'js:menu:4', title: '4. ಸ್ಥಳ / ದಾರಿ ಮಾಹಿತಿ', description: 'ಪೊಲೀಸ್, ವೈದ್ಯಕೀಯ, ನೀರು, ಶೌಚಾಲಯ' },
     { id: 'js:menu:5', title: '5. ವೈದ್ಯಕೀಯ ಸಹಾಯ', description: 'ಪ್ರಥಮ ಚಿಕಿತ್ಸೆ / ವೈದ್ಯಕೀಯ ಸಂಪರ್ಕ' },
     { id: 'js:menu:6', title: '6. ಪಾರ್ಕಿಂಗ್ ಮಾಹಿತಿ', description: 'ದೃಢೀಕೃತ ಪಾರ್ಕಿಂಗ್ ಸ್ಥಳಗಳು' },

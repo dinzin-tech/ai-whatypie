@@ -32,7 +32,8 @@ const { default: jathreTicketService } = await import('../services/jathre-ticket
 const { default: jathreConfigService } = await import('../services/jathre-config.service.js');
 const { default: unifiedWhatsAppService } = await import('../services/whatsapp/unified-whatsapp.service.js');
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
-const { getIncidentDetail, listIncidents, upsertLocation, getIncidentMapPoints } = await import('../controllers/jathre.controller.js');
+const { getIncidentDetail, listIncidents, upsertLocation, getIncidentMapPoints, upsertAccessAccount, checkStorageBucket } = await import('../controllers/jathre.controller.js');
+const { Role, Team, Setting } = await import('../models/index.js');
 const { getPublicInit, getPublicLocations, createPublicIncident, checkPublicTicketStatus } = await import('../controllers/jathre-public.controller.js');
 const { getWorkspaces } = await import('../controllers/workspace.controller.js');
 const { Workspace, WhatsappWaba } = await import('../models/index.js');
@@ -1404,4 +1405,63 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
     { status(c) { statusOtherCode = c; return this; }, json() { return this; } }
   );
   assert.strictEqual(statusOtherCode, 404);
+
+  // 9. Admin safety guard: cannot convert admin account (dinzinp@gmail.com) to VOLUNTEER,
+  //    pure Kannada-only isolation check, & cloud storage smoke-test check
+  const origRoleFindOne = Role.findOne;
+  const origUserFindOne = User.findOne;
+  const origTeamFindOne = Team.findOne;
+  const origTeamCreate = Team.create;
+  const origSettingFindOne = Setting.findOne;
+  t.after(() => {
+    Role.findOne = origRoleFindOne;
+    User.findOne = origUserFindOne;
+    Team.findOne = origTeamFindOne;
+    Team.create = origTeamCreate;
+    Setting.findOne = origSettingFindOne;
+  });
+
+  Role.findOne = (q) => makeQueryMock({ _id: `role_${q.name}`, name: q.name });
+  Team.findOne = () => makeQueryMock({ _id: 'team_vol_1', name: 'Jathre Volunteer (Dashboard + Chat)' });
+  Team.create = async (d) => ({ _id: 'team_new_1', ...d });
+  User.findOne = () => makeQueryMock({
+    _id: h.userId,
+    email: 'dinzinp@gmail.com',
+    role_id: { name: 'user' },
+    created_by: null
+  });
+  Workspace.findOne = () => makeQueryMock({ _id: 'ws_1', name: 'Main WS' });
+  WhatsappWaba.updateMany = async () => ({});
+
+  let blockCode = 0;
+  let blockBody = null;
+  await upsertAccessAccount(
+    {
+      user: { id: h.userId, owner_id: h.userId, role: 'user' },
+      body: { desk: 'VOLUNTEER', name: 'Dinzin Admin', email: 'dinzinp@gmail.com', phone: '917411001943' }
+    },
+    { status(c) { blockCode = c; return this; }, json(b) { blockBody = b; return this; } }
+  );
+  assert.strictEqual(blockCode, 400);
+  assert.ok(blockBody.message.includes('Cannot convert admin account'));
+
+  // Kannada-only isolation check on full Missing Person flow + photo ticket flow
+  await h.sendVisitorTurn({ phone: '919800000097', contactId: 'c_kn_only', message: 'ನಮಸ್ಕಾರ' });
+  await h.sendVisitorTurn({ phone: '919800000097', contactId: 'c_kn_only', message: '1' }); // Kannada
+  const knMenu = h.state.messagesSent.at(-1).messageText;
+  assert.ok(knMenu.includes('ನಿಮಗೆ ಯಾವ ಸಹಾಯ ಬೇಕಾಗಿದೆ?'));
+  assert.ok(!knMenu.includes('How can we help you today?'));
+  await h.sendVisitorTurn({ phone: '919800000097', contactId: 'c_kn_only', message: '3' }); // Missing person
+  const knMpPrompt = h.state.messagesSent.at(-1).messageText;
+  assert.ok(!knMpPrompt.includes('Do not wait for a WhatsApp response'), 'Kannada prompt must stay Kannada only');
+
+  // Verify storage bucket smoke test reports mode + ok
+  Setting.findOne = () => makeQueryMock({ is_aws_s3_enabled: false });
+  let storageCheckBody = null;
+  await checkStorageBucket(
+    { user: { id: h.userId, role: 'user' } },
+    { status() { return this; }, json(b) { storageCheckBody = b; return this; } }
+  );
+  assert.strictEqual(storageCheckBody.success, true);
+  assert.strictEqual(storageCheckBody.data.mode, 'local_uploads');
 });

@@ -305,10 +305,19 @@ class JathreBotService {
 
     if (payload.interactiveType === 'button' && Array.isArray(payload.buttonParams)) {
       const ids = payload.buttonParams.map((b) => String(b.id || ''));
+      const isKn = payload._lang === 'kn';
       if (ids.includes('js:cmd:menu') && ids.includes('js:cmd:volunteer')) {
-        parts.push('━━━━━━━━━━━━━━\n• Reply *0* or *MENU* for Main Menu\n• Reply *9* or *VOLUNTEER* to talk to a Volunteer');
+        parts.push(
+          isKn
+            ? '━━━━━━━━━━━━━━\n• ಮುಖ್ಯ ಮೆನುಗೆ *0* ಅಥವಾ *ಮೆನು* ಕಳುಹಿಸಿ\n• ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಮಾತನಾಡಲು *9* ಕಳುಹಿಸಿ'
+            : '━━━━━━━━━━━━━━\n• Reply *0* or *MENU* for Main Menu\n• Reply *9* or *VOLUNTEER* to talk to a Volunteer'
+        );
       } else if (ids.some((id) => id.includes('skip_gps') || id.includes('skip_photo') || id.includes('skip_contact'))) {
-        parts.push('👉 Reply *SKIP* to continue without this.');
+        parts.push(
+          isKn
+            ? '👉 ಇದನ್ನು ಬಿಟ್ಟು ಮುಂದುವರಿಯಲು *SKIP* ಅಥವಾ *ಇಲ್ಲ* ಕಳುಹಿಸಿ.'
+            : '👉 Reply *SKIP* to continue without this.'
+        );
       } else {
         const hasNumberedAlready = /(^|\n)\s*1\.\s+/.test(mainText);
         if (!hasNumberedAlready) {
@@ -340,10 +349,11 @@ class JathreBotService {
     });
   }
 
-  async sendButtons(ctx, messageText, buttons, footerText = '') {
+  async sendButtons(ctx, messageText, buttons, footerText = '', lang = null) {
     return this.sendSafe(ctx, {
       messageType: 'interactive',
       interactiveType: 'button',
+      _lang: lang || undefined,
       messageText,
       footerText,
       buttonParams: buttons.slice(0, 3).map((b) => ({
@@ -362,7 +372,7 @@ class JathreBotService {
     });
     const portalLine = portalUrl
       ? (preferredWelcomeLang === 'kn'
-        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್ ಸಹಾಯ ಪೋರ್ಟಲ್ (ಸುಲಭ ಫಾರ್ಮ್, ನಕ್ಷೆ & ಟ್ರ್ಯಾಕರ್):*\n${portalUrl}`
+        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್ ಸಹಾಯ ಪೋರ್ಟಲ್ (ಸುಲಭ ಫಾರ್ಮ್, ನಕ್ಷೆ ಮತ್ತು ಟಿಕೆಟ್ ಸ್ಥಿತಿ):*\n${portalUrl}`
         : `\n\n🌐 *Open Web Help Portal (Easy Forms, Map & Tracker):*\n${portalUrl}`)
       : '';
     await this.sendButtons(
@@ -372,7 +382,8 @@ class JathreBotService {
         { id: 'js:lang:kn', title: '1. ಕನ್ನಡ' },
         { id: 'js:lang:en', title: '2. English' }
       ],
-      'Jathre Sahayaka – Powered by WhatyPie'
+      'Jathre Sahayaka – Powered by WhatyPie',
+      preferredWelcomeLang
     );
   }
 
@@ -386,13 +397,14 @@ class JathreBotService {
     });
     const portalLine = portalUrl
       ? (lang === 'kn'
-        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ ತೆರೆಯಿರಿ (ಫಾರ್ಮ್, ನಕ್ಷೆ & ಟಿಕೆಟ್ ಟ್ರ್ಯಾಕರ್):*\n${portalUrl}`
+        ? `\n\n🌐 *ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ ತೆರೆಯಿರಿ (ಫಾರ್ಮ್, ನಕ್ಷೆ ಮತ್ತು ಟಿಕೆಟ್ ಪರಿಶೀಲನೆ):*\n${portalUrl}`
         : `\n\n🌐 *Open Interactive Website View (Forms, Map & Tracker):*\n${portalUrl}`)
       : '';
     const bodyText = `${baseBody}${portalLine}`;
     await this.sendSafe(ctx, {
       messageType: 'interactive',
       interactiveType: 'list',
+      _lang: lang,
       messageText: bodyText,
       listParams: {
         header: lang === 'kn' ? 'ಜಾತ್ರೆ ಸಹಾಯಕ ಮೆನು' : 'Jathre Sahayaka Menu',
@@ -417,7 +429,8 @@ class JathreBotService {
         { id: 'js:cmd:menu', title: lang === 'kn' ? 'ಮುಖ್ಯ ಮೆನು' : 'Main Menu' },
         { id: 'js:cmd:volunteer', title: lang === 'kn' ? 'ಸ್ವಯಂಸೇವಕರು' : 'Talk to Volunteer' }
       ],
-      formatMenuFooter(lang)
+      formatMenuFooter(lang),
+      lang
     );
   }
 
@@ -897,7 +910,7 @@ class JathreBotService {
           msg(
             lang,
             `🚨 *CRITICAL: Missing Person / Child Report*\n\n${MISSING_PERSON_MANDATORY_NOTICE}\n\nPlease provide the *Missing Person's Name* right away so we can alert our Emergency Liaison and Operations Manager:`,
-            `🚨 *ಅತ್ಯಂತ ತುರ್ತು: ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ ವರದಿ*\n\n${MISSING_PERSON_NOTICE_KN}\n\n(${MISSING_PERSON_MANDATORY_NOTICE})\n\nದಯವಿಟ್ಟು ಕಾಣೆಯಾದ *ವ್ಯಕ್ತಿ / ಮಗುವಿನ ಹೆಸರನ್ನು* ತಕ್ಷಣ ತಿಳಿಸಿ:`
+            `🚨 *ಅತ್ಯಂತ ತುರ್ತು: ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆ ವರದಿ*\n\n${MISSING_PERSON_NOTICE_KN}\n\nದಯವಿಟ್ಟು ಕಾಣೆಯಾದ *ವ್ಯಕ್ತಿ / ಮಗುವಿನ ಹೆಸರನ್ನು* ತಕ್ಷಣ ತಿಳಿಸಿ:`
           )
         );
         return { handled: true, action: 'enter_missing_person' };
@@ -954,14 +967,15 @@ class JathreBotService {
           msg(
             lang,
             '🅿️ *Parking Information*\nPlease select your *Vehicle Type*:\n\n1. Two-wheeler\n2. Car / Four-wheeler\n3. Bus / Heavy Vehicle',
-            '🅿️ *ಪಾರ್ಕಿಂಗ್ ಮಾಹಿತಿ*\nದಯವಿಟ್ಟು ನಿಮ್ಮ *ವಾಹನದ ಪ್ರಕಾರ* ಆಯ್ಕೆಮಾಡಿ:\n\n1. ದ್ವಿಚಕ್ರ ವಾಹನ (Two-wheeler)\n2. ಕಾರು / ನಾಲ್ಕು ಚಕ್ರ (Car)\n3. ಬಸ್ / ಭಾರಿ ವಾಹನ'
+            '🅿️ *ಪಾರ್ಕಿಂಗ್ ಮಾಹಿತಿ*\nದಯವಿಟ್ಟು ನಿಮ್ಮ *ವಾಹನದ ಪ್ರಕಾರ* ಆಯ್ಕೆಮಾಡಿ:\n\n1. ದ್ವಿಚಕ್ರ ವಾಹನ\n2. ಕಾರು / ನಾಲ್ಕು ಚಕ್ರ ವಾಹನ\n3. ಬಸ್ / ಭಾರಿ ವಾಹನ'
           ),
           [
             { id: 'js:veh:two_wheeler', title: lang === 'kn' ? '1. ದ್ವಿಚಕ್ರ' : '1. Two-wheeler' },
             { id: 'js:veh:car', title: lang === 'kn' ? '2. ಕಾರು' : '2. Car' },
             { id: 'js:veh:bus', title: lang === 'kn' ? '3. ಬಸ್/ಭಾರಿ' : '3. Bus / Heavy' }
           ],
-          formatMenuFooter(lang)
+          formatMenuFooter(lang),
+          lang
         );
         return { handled: true, action: 'enter_parking' };
       }
@@ -1066,7 +1080,7 @@ class JathreBotService {
         msg(
           lang,
           '📍 Please enter the *location or nearest landmark* (e.g., Near Main Temple Gate / Food Stall Row 2):',
-          '📍 ದಯವಿಟ್ಟು *ಸ್ಥಳ ಅಥವಾ ಹತ್ತಿರದ ಗುರುತು (Landmark)* ತಿಳಿಸಿ:'
+          '📍 ದಯವಿಟ್ಟು *ಸ್ಥಳ ಅಥವಾ ಹತ್ತಿರದ ಪ್ರಮುಖ ಗುರುತು* ತಿಳಿಸಿ (ಉದಾ: ಮುಖ್ಯ ದೇವಸ್ಥಾನದ ಗೇಟ್ ಹತ್ತಿರ):'
         )
       );
       return { handled: true, action: 'prob_ask_location' };
@@ -1092,10 +1106,12 @@ class JathreBotService {
         ctx,
         msg(
           lang,
-          '📌 If available, please *share your WhatsApp Location pin* now, or tap *Skip*:',
-          '📌 ಸಾಧ್ಯವಾದರೆ ದಯವಿಟ್ಟು ನಿಮ್ಮ *WhatsApp ಸ್ಥಳವನ್ನು (Location pin)* ಹಂಚಿಕೊಳ್ಳಿ, ಅಥವಾ *Skip* ಒತ್ತಿ:'
+          '📌 If available, please *share your WhatsApp Location pin* now, or reply *SKIP*:',
+          '📌 ಸಾಧ್ಯವಾದರೆ ದಯವಿಟ್ಟು ನಿಮ್ಮ *WhatsApp ಸ್ಥಳದ ಪಿನ್* ಹಂಚಿಕೊಳ್ಳಿ, ಅಥವಾ ಮುಂದುವರಿಯಲು *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ:'
         ),
-        [{ id: 'js:prob:skip_gps', title: lang === 'kn' ? 'Skip (ಮುಂದುವರಿಸಿ)' : 'Skip' }]
+        [{ id: 'js:prob:skip_gps', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+        '',
+        lang
       );
       return { handled: true, action: 'prob_ask_gps' };
     }
@@ -1104,17 +1120,20 @@ class JathreBotService {
       if (cleanInteractive && cleanInteractive.startsWith('js:') && cleanInteractive !== 'js:prob:skip_gps') {
         await this.sendButtons(
           ctx,
-          msg(lang, 'Please share your WhatsApp Location pin or tap *Skip*:', 'ದಯವಿಟ್ಟು WhatsApp ಸ್ಥಳವನ್ನು ಹಂಚಿಕೊಳ್ಳಿ ಅಥವಾ *Skip* ಒತ್ತಿ:'),
-          [{ id: 'js:prob:skip_gps', title: lang === 'kn' ? 'Skip (ಮುಂದುವರಿಸಿ)' : 'Skip' }]
+          msg(lang, 'Please share your WhatsApp Location pin or reply *SKIP*:', 'ದಯವಿಟ್ಟು WhatsApp ಸ್ಥಳದ ಪಿನ್ ಹಂಚಿಕೊಳ್ಳಿ ಅಥವಾ *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ:'),
+          [{ id: 'js:prob:skip_gps', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+          '',
+          lang
         );
         return { handled: true, action: 'prob_gps_reprompt' };
       }
       const loc = extractLocationFromPayload(messagePayload, rawText);
+      const isSkipGps = cleanInteractive === 'js:prob:skip_gps' || ['skip', 'no', 'ಇಲ್ಲ', 'ಬೇಡ', 'ಬಿಟ್ಟುಬಿಡಿ'].includes(lower);
       if (loc) {
         draft.latitude = loc.latitude;
         draft.longitude = loc.longitude;
         if (!draft.location_text && loc.name) draft.location_text = loc.name;
-      } else if (cleanInteractive !== 'js:prob:skip_gps' && lower !== 'skip' && lower !== 'no' && rawText) {
+      } else if (!isSkipGps && rawText) {
         // Accept text fallback as extra landmark note if they typed instead of pinning
         draft.location_text = `${draft.location_text} (${rawText})`.slice(0, 500);
       }
@@ -1127,10 +1146,12 @@ class JathreBotService {
         ctx,
         msg(
           lang,
-          '📷 Please *upload a photo* of the issue if possible, or tap *Skip*:',
-          '📷 ಸಾಧ್ಯವಾದರೆ ಸಮಸ್ಯೆಯ *ಫೋಟೋವನ್ನು* ಕಳುಹಿಸಿ, ಅಥವಾ *Skip* ಒತ್ತಿ:'
+          '📷 Please *upload a photo* of the issue if possible, or reply *SKIP*:',
+          '📷 ಸಾಧ್ಯವಾದರೆ ಸಮಸ್ಯೆಯ *ಫೋಟೋವನ್ನು* ಕಳುಹಿಸಿ, ಅಥವಾ ಮುಂದುವರಿಯಲು *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ:'
         ),
-        [{ id: 'js:prob:skip_photo', title: lang === 'kn' ? 'Skip (ಮುಂದುವರಿಸಿ)' : 'Skip' }]
+        [{ id: 'js:prob:skip_photo', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+        '',
+        lang
       );
       return { handled: true, action: 'prob_ask_photo' };
     }
@@ -1139,8 +1160,10 @@ class JathreBotService {
       if (cleanInteractive && cleanInteractive.startsWith('js:') && cleanInteractive !== 'js:prob:skip_photo') {
         await this.sendButtons(
           ctx,
-          msg(lang, 'Please *upload a photo* or tap *Skip*:', 'ದಯವಿಟ್ಟು *ಫೋಟೋ* ಕಳುಹಿಸಿ ಅಥವಾ *Skip* ಒತ್ತಿ:'),
-          [{ id: 'js:prob:skip_photo', title: lang === 'kn' ? 'Skip (ಮುಂದುವರಿಸಿ)' : 'Skip' }]
+          msg(lang, 'Please *upload a photo* or reply *SKIP*:', 'ದಯವಿಟ್ಟು *ಫೋಟೋ* ಕಳುಹಿಸಿ ಅಥವಾ *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ:'),
+          [{ id: 'js:prob:skip_photo', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+          '',
+          lang
         );
         return { handled: true, action: 'prob_photo_reprompt' };
       }
@@ -1160,9 +1183,11 @@ class JathreBotService {
           '⚠️ ಸಾರ್ವಜನಿಕರಿಗೆ ತಕ್ಷಣದ *ಅಪಾಯವಿದೆಯೇ*?\n\n1. ಹೌದು (ತಕ್ಷಣದ ಅಪಾಯವಿದೆ)\n2. ಇಲ್ಲ'
         ),
         [
-          { id: 'js:prob:danger_yes', title: lang === 'kn' ? '1. ಹೌದು (Yes)' : '1. Yes - Danger' },
-          { id: 'js:prob:danger_no', title: lang === 'kn' ? '2. ಇಲ್ಲ (No)' : '2. No' }
-        ]
+          { id: 'js:prob:danger_yes', title: lang === 'kn' ? '1. ಹೌದು' : '1. Yes - Danger' },
+          { id: 'js:prob:danger_no', title: lang === 'kn' ? '2. ಇಲ್ಲ' : '2. No' }
+        ],
+        '',
+        lang
       );
       return { handled: true, action: 'prob_ask_danger' };
     }
@@ -1329,8 +1354,10 @@ class JathreBotService {
         await session.save();
         await this.sendButtons(
           ctx,
-          msg(lang, 'Upload an optional *photo* of the found item, or tap *Skip*:', 'ಸಾಧ್ಯವಾದರೆ ವಸ್ತುವಿನ *ಫೋಟೋ* ಕಳುಹಿಸಿ, ಅಥವಾ *Skip* ಒತ್ತಿ:'),
-          [{ id: 'js:lf:skip_photo', title: lang === 'kn' ? 'Skip' : 'Skip' }]
+          msg(lang, 'Upload an optional *photo* of the found item, or reply *SKIP*:', 'ಸಾಧ್ಯವಾದರೆ ವಸ್ತುವಿನ *ಫೋಟೋ* ಕಳುಹಿಸಿ, ಅಥವಾ ಮುಂದುವರಿಯಲು *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ:'),
+          [{ id: 'js:lf:skip_photo', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+          '',
+          lang
         );
       }
       return { handled: true, action: 'lf_step' };
@@ -1347,8 +1374,10 @@ class JathreBotService {
       await session.save();
       await this.sendButtons(
         ctx,
-        msg(lang, 'Optional *alternate contact number* (or tap Skip to use this WhatsApp number):', 'ಐಚ್ಛಿಕ *ಪರ್ಯಾಯ ಸಂಪರ್ಕ ಸಂಖ್ಯೆ* (ಅಥವಾ ಈ WhatsApp ಸಂಖ್ಯೆ ಬಳಸಲು Skip ಒತ್ತಿ):'),
-        [{ id: 'js:lf:skip_contact', title: 'Skip' }]
+        msg(lang, 'Optional *alternate contact number* (or reply *SKIP* to use this WhatsApp number):', 'ಐಚ್ಛಿಕ *ಪರ್ಯಾಯ ಸಂಪರ್ಕ ಸಂಖ್ಯೆ* (ಅಥವಾ ಈ WhatsApp ಸಂಖ್ಯೆಯನ್ನೇ ಬಳಸಲು *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ):'),
+        [{ id: 'js:lf:skip_contact', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+        '',
+        lang
       );
       return { handled: true, action: 'lf_contact' };
     }
@@ -1357,8 +1386,10 @@ class JathreBotService {
       if (cleanInteractive && cleanInteractive.startsWith('js:') && cleanInteractive !== 'js:lf:skip_photo') {
         await this.sendButtons(
           ctx,
-          msg(lang, 'Upload an optional *photo* or tap *Skip*:', 'ಸಾಧ್ಯವಾದರೆ *ಫೋಟೋ* ಕಳುಹಿಸಿ ಅಥವಾ *Skip* ಒತ್ತಿ:'),
-          [{ id: 'js:lf:skip_photo', title: 'Skip' }]
+          msg(lang, 'Upload an optional *photo* or reply *SKIP*:', 'ಸಾಧ್ಯವಾದರೆ *ಫೋಟೋ* ಕಳುಹಿಸಿ ಅಥವಾ *SKIP* / *ಇಲ್ಲ* ಕಳುಹಿಸಿ:'),
+          [{ id: 'js:lf:skip_photo', title: lang === 'kn' ? 'ಬಿಟ್ಟುಬಿಡಿ' : 'Skip' }],
+          '',
+          lang
         );
         return { handled: true, action: 'lf_photo_reprompt' };
       }
@@ -1369,11 +1400,13 @@ class JathreBotService {
       await session.save();
       await this.sendButtons(
         ctx,
-        msg(lang, 'Was the item handed over to an authorized person / helpdesk?', 'ವಸ್ತುವನ್ನು ಅಧಿಕೃತ ವ್ಯಕ್ತಿ ಅಥವಾ ಸಹಾಯ ಕೇಂದ್ರಕ್ಕೆ ಹಸ್ತಾಂತರಿಸಲಾಗಿದೆಯೇ?'),
+        msg(lang, 'Was the item handed over to an authorized person / helpdesk?\n\n1. Yes\n2. No', 'ವಸ್ತುವನ್ನು ಅಧಿಕೃತ ವ್ಯಕ್ತಿ ಅಥವಾ ಸಹಾಯ ಕೇಂದ್ರಕ್ಕೆ ಹಸ್ತಾಂತರಿಸಲಾಗಿದೆಯೇ?\n\n1. ಹೌದು\n2. ಇಲ್ಲ'),
         [
-          { id: 'js:lf:handover_yes', title: lang === 'kn' ? '1. ಹೌದು (Yes)' : '1. Yes' },
-          { id: 'js:lf:handover_no', title: lang === 'kn' ? '2. ಇಲ್ಲ (No)' : '2. No' }
-        ]
+          { id: 'js:lf:handover_yes', title: lang === 'kn' ? '1. ಹೌದು' : '1. Yes' },
+          { id: 'js:lf:handover_no', title: lang === 'kn' ? '2. ಇಲ್ಲ' : '2. No' }
+        ],
+        '',
+        lang
       );
       return { handled: true, action: 'lf_handed_over' };
     }
@@ -1401,7 +1434,7 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_contact') {
-      if (cleanInteractive !== 'js:lf:skip_contact' && lower !== 'skip') {
+      if (cleanInteractive !== 'js:lf:skip_contact' && !['skip', 'no', 'ಇಲ್ಲ', 'ಬೇಡ', 'ಬಿಟ್ಟುಬಿಡಿ'].includes(lower) && rawText) {
         draft.optional_contact = rawText;
       }
       return this.finalizeLostFoundTicket(ctx, session, lang, draft);
@@ -1579,7 +1612,7 @@ class JathreBotService {
       });
 
       const finalMsg = lang === 'kn'
-        ? `🚨 *ತುರ್ತು ಟಿಕೆಟ್ ದಾಖಲಾಗಿದೆ: ${incident.ticket_id}*\nಸ್ಥಿತಿ: *ESCALATED (CRITICAL)*\n\n${MISSING_PERSON_NOTICE_KN}\n\n${MISSING_PERSON_MANDATORY_NOTICE}\n\nನಮ್ಮ ತುರ್ತು ಸಂಪರ್ಕ ತಂಡ ಮತ್ತು ಕಾರ್ಯಾಚರಣೆ ವ್ಯವಸ್ಥಾಪಕರಿಗೆ ತಕ್ಷಣ ಮಾಹಿತಿ ನೀಡಲಾಗಿದೆ.`
+        ? `🚨 *ತುರ್ತು ಟಿಕೆಟ್ ದಾಖಲಾಗಿದೆ: ${incident.ticket_id}*\nಸ್ಥಿತಿ: *ತುರ್ತು ರವಾನೆ (CRITICAL)*\n\n${MISSING_PERSON_NOTICE_KN}\n\nನಮ್ಮ ತುರ್ತು ಸಂಪರ್ಕ ತಂಡ ಮತ್ತು ಕಾರ್ಯಾಚರಣೆ ವ್ಯವಸ್ಥಾಪಕರಿಗೆ ತಕ್ಷಣ ಮಾಹಿತಿ ನೀಡಲಾಗಿದೆ.`
         : `🚨 *CRITICAL Incident Logged: ${incident.ticket_id}*\nStatus: *ESCALATED (CRITICAL)*\n\n${MISSING_PERSON_MANDATORY_NOTICE}\n\nOur Emergency Liaison and Operations Manager have been alerted immediately, and this chat has been transferred to human responders.`;
 
       await this.sendText(ctx, finalMsg);
@@ -1686,7 +1719,7 @@ class JathreBotService {
       session.draft_data = draft;
       session.step = 'med_landmark';
       await session.save();
-      await this.sendText(ctx, msg(lang, 'Nearest *landmark*:', 'ಹತ್ತಿರದ *ಗುರುತು (Landmark)*:'));
+      await this.sendText(ctx, msg(lang, 'Nearest *landmark*:', 'ಹತ್ತಿರದ *ಪ್ರಮುಖ ಗುರುತು*:'));
       return { handled: true, action: 'med_ask_landmark' };
     }
 
@@ -1701,11 +1734,13 @@ class JathreBotService {
       await session.save();
       await this.sendButtons(
         ctx,
-        msg(lang, 'Is this a serious *medical emergency*?', 'ಇದು ಗಂಭೀರ *ವೈದ್ಯಕೀಯ ತುರ್ತು ಪರಿಸ್ಥಿತಿಯೇ*?'),
+        msg(lang, 'Is this a serious *medical emergency*?\n\n1. Yes - Emergency\n2. No', 'ಇದು ಗಂಭೀರ *ವೈದ್ಯಕೀಯ ತುರ್ತು ಪರಿಸ್ಥಿತಿಯೇ*?\n\n1. ಹೌದು - ತುರ್ತು\n2. ಇಲ್ಲ'),
         [
           { id: 'js:med:emerg_yes', title: lang === 'kn' ? '1. ಹೌದು - ತುರ್ತು' : '1. Yes - Emergency' },
           { id: 'js:med:emerg_no', title: lang === 'kn' ? '2. ಇಲ್ಲ' : '2. No' }
-        ]
+        ],
+        '',
+        lang
       );
       return { handled: true, action: 'med_ask_emergency' };
     }
@@ -1788,12 +1823,14 @@ class JathreBotService {
       if (!picked) {
         await this.sendButtons(
           ctx,
-          msg(lang, 'Please select your *Vehicle Type*:', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ *ವಾಹನದ ಪ್ರಕಾರ* ಆಯ್ಕೆಮಾಡಿ:'),
+          msg(lang, 'Please select your *Vehicle Type*:\n\n1. Two-wheeler\n2. Car\n3. Bus / Heavy', 'ದಯವಿಟ್ಟು ನಿಮ್ಮ *ವಾಹನದ ಪ್ರಕಾರ* ಆಯ್ಕೆಮಾಡಿ:\n\n1. ದ್ವಿಚಕ್ರ\n2. ಕಾರು\n3. ಬಸ್ / ಭಾರಿ'),
           [
             { id: 'js:veh:two_wheeler', title: lang === 'kn' ? '1. ದ್ವಿಚಕ್ರ' : '1. Two-wheeler' },
             { id: 'js:veh:car', title: lang === 'kn' ? '2. ಕಾರು' : '2. Car' },
             { id: 'js:veh:bus', title: lang === 'kn' ? '3. ಬಸ್/ಭಾರಿ' : '3. Bus / Heavy' }
-          ]
+          ],
+          '',
+          lang
         );
         return { handled: true, action: 'park_vehicle_retry' };
       }
@@ -2040,7 +2077,7 @@ class JathreBotService {
     }
 
     const fallbackText = lang === 'kn'
-      ? `${AI_UNAVAILABLE_MESSAGE_KN}\n\n(${AI_UNAVAILABLE_MESSAGE})`
+      ? AI_UNAVAILABLE_MESSAGE_KN
       : AI_UNAVAILABLE_MESSAGE;
 
     await this.sendReturnMenuButtons(ctx, lang, fallbackText);

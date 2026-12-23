@@ -266,7 +266,7 @@ export default function JathreSetupQrTab() {
         )}
         {storageStatus && (
           <div className={`p-3 rounded-lg border text-xs ${storageStatus.ok || !storageStatus.configured ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-red-50 border-red-200 text-red-900"}`}>
-            <strong>Storage Bucket ({storageStatus.mode}):</strong> {storageStatus.message}
+            <strong>Storage Bucket ({storageStatus.mode}{storageStatus.bucket ? ` • ${storageStatus.bucket}` : ""}):</strong> {storageStatus.message}
           </div>
         )}
       </form>
@@ -332,8 +332,23 @@ export default function JathreSetupQrTab() {
         </form>
 
         {accessAccounts.length > 0 && (
-          <div className="overflow-x-auto border border-emerald-100 rounded-lg">
-            <table className="w-full text-left text-xs border-collapse">
+          <>
+            <div className="md:hidden divide-y divide-emerald-100 border border-emerald-100 rounded-lg">
+              {accessAccounts.map((acc: any) => (
+                <div key={acc._id} className="p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">{acc.name}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold text-[10px]">{acc.desk}</span>
+                  </div>
+                  <div className="font-mono text-slate-700 break-all">{acc.email}</div>
+                  <div className="text-[11px] text-slate-500">
+                    Role: {acc.role_key || acc.role}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="hidden md:block overflow-x-auto border border-emerald-100 rounded-lg">
+              <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold text-emerald-900 uppercase">
                   <th className="py-2 px-3">Desk</th>
@@ -358,6 +373,7 @@ export default function JathreSetupQrTab() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 

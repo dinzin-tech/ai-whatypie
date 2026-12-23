@@ -53,7 +53,7 @@ export default function JathreMapCanvas({
   }, [incidents]);
 
   return (
-    <div className={`h-[480px] w-full rounded-xl overflow-hidden border border-emerald-200 z-0 ${isPlacingPin ? "cursor-crosshair ring-2 ring-emerald-500" : ""}`}>
+    <div className={`h-[340px] sm:h-[480px] w-full rounded-xl overflow-hidden border border-emerald-200 z-0 ${isPlacingPin ? "cursor-crosshair ring-2 ring-emerald-500" : ""}`}>
       <MapContainer center={center} zoom={15} scrollWheelZoom className="h-full w-full z-0">
         <TileLayer
           attribution="&copy; OpenStreetMap contributors"
@@ -81,7 +81,13 @@ export default function JathreMapCanvas({
                   </div>
                   {cluster.items.slice(0, 5).map((item) => {
                     const thumb = item.photo_url
-                      ? (item.photo_url.startsWith("http") ? item.photo_url : item.photo_url.startsWith("/uploads/") ? resolveUploadsUrl(item.photo_url) : null)
+                      ? (item.photo_url.startsWith("http")
+                          ? item.photo_url
+                          : item.photo_url.startsWith("/uploads/")
+                          ? resolveUploadsUrl(item.photo_url)
+                          : item.photo_url.startsWith("wa_media:")
+                          ? `/api/jathre/media/${encodeURIComponent(item.photo_url.replace("wa_media:", "").trim())}`
+                          : null)
                       : null;
                     return (
                       <div key={item._id} className="border-t pt-1 space-y-1">

@@ -161,7 +161,7 @@ export default function JathreMapTab({
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
             {QUICK_FACILITY_BUTTONS.map((btn) => (
               <button
                 key={btn.key}
@@ -170,7 +170,7 @@ export default function JathreMapTab({
                   setSelectedPresetCat(btn.key);
                   setIsPlacingPin(true);
                 }}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
                   selectedPresetCat === btn.key && isPlacingPin
                     ? "bg-emerald-600 text-white border-emerald-600"
                     : "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-100"
@@ -190,11 +190,11 @@ export default function JathreMapTab({
             Privacy guard active: Missing-person incidents and sensitive visitor details are excluded from map pins.
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-1 sm:flex sm:items-center gap-2">
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full sm:w-auto px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           >
             <option value="">All Public Categories</option>
             {JATHRE_CATEGORIES.filter((c) => c !== "MISSING_PERSON").map((c) => (
@@ -204,7 +204,7 @@ export default function JathreMapTab({
           <select
             value={priority}
             onChange={(e) => setPriority(e.target.value)}
-            className="px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white"
+            className="w-full sm:w-auto px-2.5 py-2 text-xs border border-emerald-200 rounded-lg bg-white"
           >
             <option value="">All Priorities</option>
             {JATHRE_PRIORITIES.map((p) => (

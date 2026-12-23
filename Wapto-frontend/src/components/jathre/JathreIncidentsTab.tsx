@@ -28,6 +28,21 @@ interface IncidentsTabProps {
   onSelectTicket: (id: string | null) => void;
 }
 
+function resolveIncidentPhotoUrl(photoUrl?: string | null): string | null {
+  if (!photoUrl) return null;
+  const clean = String(photoUrl).trim();
+  if (!clean) return null;
+  if (clean.startsWith("http://") || clean.startsWith("https://")) return clean;
+  if (clean.startsWith("/uploads/") || clean.startsWith("uploads/")) {
+    return resolveUploadsUrl(clean.startsWith("/") ? clean : `/${clean}`);
+  }
+  if (clean.startsWith("wa_media:")) {
+    const mediaId = clean.replace("wa_media:", "").trim();
+    return mediaId ? `/api/jathre/media/${encodeURIComponent(mediaId)}` : null;
+  }
+  return null;
+}
+
 export default function JathreIncidentsTab({ departmentScope = null, selectedTicketId, onSelectTicket }: IncidentsTabProps) {
   const [viewMode, setViewMode] = useState<"table" | "kanban">("table");
   const [filters, setFilters] = useState({
@@ -238,78 +253,145 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
       </div>
 
       {viewMode === "table" ? (
-        <div className="rounded-xl border border-emerald-200 bg-white shadow-xs overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[820px]">
-            <thead>
-              <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold uppercase text-emerald-900">
-                <th className="py-3 px-4">Ticket ID</th>
-                <th className="py-3 px-4">Dept</th>
-                <th className="py-3 px-4">Category</th>
-                <th className="py-3 px-4">Priority</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Location</th>
-                <th className="py-3 px-4">Team / Volunteer</th>
-                <th className="py-3 px-4">Created</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-emerald-100 text-xs">
-              {isLoading ? (
-                <tr><td colSpan={8} className="p-6 text-center text-slate-500">Loading incidents...</td></tr>
-              ) : incidents.length === 0 ? (
-                <tr><td colSpan={8} className="p-6 text-center text-slate-500">No matching incidents found.</td></tr>
-              ) : (
-                incidents.map((inc: any) => (
-                  <tr
+        <div className="rounded-xl border border-emerald-200 bg-white shadow-xs overflow-hidden">
+          {/* Mobile Card View */}
+          <div className="md:hidden divide-y divide-emerald-100">
+            {isLoading ? (
+              <div className="p-6 text-center text-xs text-slate-500">Loading incidents...</div>
+            ) : incidents.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">No matching incidents found.</div>
+            ) : (
+              incidents.map((inc: any) => {
+                const thumbUrl = resolveIncidentPhotoUrl(inc.photo_url);
+                return (
+                  <div
                     key={inc._id}
                     onClick={() => onSelectTicket(inc._id)}
-                    className="hover:bg-emerald-50/40 cursor-pointer transition-colors"
+                    className="p-3.5 hover:bg-emerald-50/40 active:bg-emerald-50 cursor-pointer space-y-2"
                   >
-                    <td className="py-3 px-4 font-mono font-bold text-emerald-900">
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {inc.is_restricted && <Lock size={12} className="text-red-600" />}
-                        {inc.ticket_id}
+                        <span className="font-mono font-bold text-xs text-emerald-950">{inc.ticket_id}</span>
+                        <span className={`px-1.5 py-0.5 rounded-full border text-[10px] font-bold ${DEPARTMENT_BADGE_MAP[inc.department || "GENERAL"] || ""}`}>
+                          {inc.department || "GENERAL"}
+                        </span>
                       </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${DEPARTMENT_BADGE_MAP[inc.department || "GENERAL"] || ""}`}>
-                        {inc.department || "GENERAL"}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 font-medium text-slate-800">
-                      <div className="flex items-center gap-1.5">
-                        <span>{inc.category}</span>
-                        {inc.photo_url && (
-                          <span title="Photo attached" className="inline-flex items-center">
-                            <Camera size={12} className="text-emerald-600 shrink-0" />
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded-full border font-semibold ${PRIORITY_BADGE_MAP[inc.priority] || ""}`}>
+                      <span className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${PRIORITY_BADGE_MAP[inc.priority] || ""}`}>
                         {inc.priority}
                       </span>
-                    </td>
-                    <td className="py-3 px-4">
+                    </div>
+
+                    <div className="flex items-start gap-2.5">
+                      {thumbUrl && (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={thumbUrl}
+                          alt={inc.ticket_id}
+                          className="w-12 h-12 rounded-lg object-cover border border-emerald-200 shrink-0 bg-slate-50"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs font-bold text-slate-800">{inc.category}</div>
+                        <p className="text-xs text-slate-600 line-clamp-2">{inc.description}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-500">
                       <span className={`px-2 py-0.5 rounded-full border font-semibold ${STATUS_BADGE_MAP[inc.status] || ""}`}>
                         {inc.status}
                       </span>
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 max-w-[200px] truncate">{inc.location_text || "—"}</td>
-                    <td className="py-3 px-4 text-slate-700">
-                      <div>{inc.assigned_team}</div>
-                      {inc.assigned_volunteer?.name && (
-                        <div className="text-[11px] text-emerald-700 font-medium">{inc.assigned_volunteer.name}</div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-slate-500">
-                      {new Date(inc.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                      <span className="truncate max-w-[180px]">{inc.location_text || "No location"}</span>
+                      <span>{inc.assigned_volunteer?.name || inc.assigned_team}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[820px]">
+              <thead>
+                <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold uppercase text-emerald-900">
+                  <th className="py-3 px-4">Ticket ID</th>
+                  <th className="py-3 px-4">Dept</th>
+                  <th className="py-3 px-4">Category / Photo</th>
+                  <th className="py-3 px-4">Priority</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Location</th>
+                  <th className="py-3 px-4">Team / Volunteer</th>
+                  <th className="py-3 px-4">Created</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-100 text-xs">
+                {isLoading ? (
+                  <tr><td colSpan={8} className="p-6 text-center text-slate-500">Loading incidents...</td></tr>
+                ) : incidents.length === 0 ? (
+                  <tr><td colSpan={8} className="p-6 text-center text-slate-500">No matching incidents found.</td></tr>
+                ) : (
+                  incidents.map((inc: any) => {
+                    const thumbUrl = resolveIncidentPhotoUrl(inc.photo_url);
+                    return (
+                      <tr
+                        key={inc._id}
+                        onClick={() => onSelectTicket(inc._id)}
+                        className="hover:bg-emerald-50/40 cursor-pointer transition-colors"
+                      >
+                        <td className="py-3 px-4 font-mono font-bold text-emerald-900">
+                          <div className="flex items-center gap-1.5">
+                            {inc.is_restricted && <Lock size={12} className="text-red-600" />}
+                            {inc.ticket_id}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${DEPARTMENT_BADGE_MAP[inc.department || "GENERAL"] || ""}`}>
+                            {inc.department || "GENERAL"}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-medium text-slate-800">
+                          <div className="flex items-center gap-2">
+                            {thumbUrl ? (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={thumbUrl}
+                                alt={inc.ticket_id}
+                                className="w-8 h-8 rounded object-cover border border-emerald-200 shrink-0 bg-slate-50"
+                              />
+                            ) : inc.photo_url ? (
+                              <Camera size={12} className="text-emerald-600 shrink-0" />
+                            ) : null}
+                            <span>{inc.category}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`px-2 py-0.5 rounded-full border font-semibold ${PRIORITY_BADGE_MAP[inc.priority] || ""}`}>
+                            {inc.priority}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`px-2 py-0.5 rounded-full border font-semibold ${STATUS_BADGE_MAP[inc.status] || ""}`}>
+                            {inc.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-slate-700 max-w-[200px] truncate">{inc.location_text || "—"}</td>
+                        <td className="py-3 px-4 text-slate-700">
+                          <div>{inc.assigned_team}</div>
+                          {inc.assigned_volunteer?.name && (
+                            <div className="text-[11px] text-emerald-700 font-medium">{inc.assigned_volunteer.name}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-slate-500">
+                          {new Date(inc.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3 overflow-x-auto pb-2">
@@ -393,11 +475,7 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
                   </div>
                   <div className="sm:col-span-2"><span className="font-semibold text-slate-500">Description:</span> <p className="mt-1 text-slate-900 text-sm">{detailIncident.description}</p></div>
                   {detailIncident.photo_url && (() => {
-                    const resolvedPhoto = detailIncident.photo_url.startsWith("http")
-                      ? detailIncident.photo_url
-                      : detailIncident.photo_url.startsWith("/uploads/")
-                      ? resolveUploadsUrl(detailIncident.photo_url)
-                      : null;
+                    const resolvedPhoto = resolveIncidentPhotoUrl(detailIncident.photo_url);
                     return (
                       <div className="sm:col-span-2 space-y-2">
                         <div className="flex items-center justify-between">
@@ -418,10 +496,10 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
                           <img
                             src={resolvedPhoto}
                             alt={`Incident ${detailIncident.ticket_id}`}
-                            className="max-h-64 rounded-xl border border-emerald-200 object-contain bg-white"
+                            className="w-full max-h-72 rounded-xl border border-emerald-200 object-contain bg-white"
                           />
                         ) : (
-                          <span className="text-emerald-700 font-mono">{detailIncident.photo_url}</span>
+                          <span className="text-emerald-700 font-mono break-all">{detailIncident.photo_url}</span>
                         )}
                       </div>
                     );

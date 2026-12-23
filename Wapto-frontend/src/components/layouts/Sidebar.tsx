@@ -109,15 +109,18 @@ const Sidebar = ({ onMenuClick }: SidebarProps) => {
       return false;
     }
 
+    const baseRole = String(user?.role || "").toLowerCase();
     const roleKey = String(user?.role_key || "").toLowerCase();
-    if (roleKey === "jathre_volunteer") {
-      return item.label === "jathre_sahayaka" || item.label === "chat";
-    }
-    if (roleKey === "police") {
-      return item.label === "jathre_police_desk" || item.label === "chat";
-    }
-    if (roleKey === "bbmp" || roleKey === "nagarasabha") {
-      return item.label === "jathre_bbmp_desk" || item.label === "chat";
+    if (baseRole !== "user" && baseRole !== "super_admin") {
+      if (roleKey === "jathre_volunteer") {
+        return item.label === "jathre_sahayaka" || item.label === "chat";
+      }
+      if (roleKey === "police") {
+        return item.label === "jathre_police_desk" || item.label === "chat";
+      }
+      if (roleKey === "bbmp" || roleKey === "nagarasabha") {
+        return item.label === "jathre_bbmp_desk" || item.label === "chat";
+      }
     }
 
     if (isBaileys && restrictedPaths.some((p) => item.path.startsWith(p))) {

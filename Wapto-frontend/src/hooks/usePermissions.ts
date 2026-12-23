@@ -55,10 +55,13 @@ export const usePermissions = () => {
 
   const getFirstAvailableRoute = useCallback(
     (overridePermissions?: string[]): string => {
+      const baseRole = String(user?.role || "").toLowerCase();
       const roleKey = String(user?.role_key || "").toLowerCase();
-      if (roleKey === "jathre_volunteer") return ROUTES.JathreSahayaka;
-      if (roleKey === "police") return ROUTES.JathrePolice;
-      if (roleKey === "bbmp" || roleKey === "nagarasabha") return ROUTES.JathreBbmp;
+      if (baseRole !== "user" && baseRole !== "super_admin") {
+        if (roleKey === "jathre_volunteer") return ROUTES.JathreSahayaka;
+        if (roleKey === "police") return ROUTES.JathrePolice;
+        if (roleKey === "bbmp" || roleKey === "nagarasabha") return ROUTES.JathreBbmp;
+      }
 
       if (hasPermission("view.dashboard", overridePermissions)) return ROUTES.Dashboard;
 
@@ -76,30 +79,33 @@ export const usePermissions = () => {
 
   const isRoutePermitted = useCallback(
     (pathname: string, overridePermissions?: string[]): boolean => {
+      const baseRole = String(user?.role || "").toLowerCase();
       const roleKey = String(user?.role_key || "").toLowerCase();
-      if (roleKey === "jathre_volunteer") {
-        return (
-          pathname === ROUTES.JathreSahayaka ||
-          pathname === ROUTES.WAChat ||
-          pathname.startsWith(ROUTES.WAChat + "/") ||
-          pathname === ROUTES.Workspace
-        );
-      }
-      if (roleKey === "police") {
-        return (
-          pathname === ROUTES.JathrePolice ||
-          pathname === ROUTES.WAChat ||
-          pathname.startsWith(ROUTES.WAChat + "/") ||
-          pathname === ROUTES.Workspace
-        );
-      }
-      if (roleKey === "bbmp" || roleKey === "nagarasabha") {
-        return (
-          pathname === ROUTES.JathreBbmp ||
-          pathname === ROUTES.WAChat ||
-          pathname.startsWith(ROUTES.WAChat + "/") ||
-          pathname === ROUTES.Workspace
-        );
+      if (baseRole !== "user" && baseRole !== "super_admin") {
+        if (roleKey === "jathre_volunteer") {
+          return (
+            pathname === ROUTES.JathreSahayaka ||
+            pathname === ROUTES.WAChat ||
+            pathname.startsWith(ROUTES.WAChat + "/") ||
+            pathname === ROUTES.Workspace
+          );
+        }
+        if (roleKey === "police") {
+          return (
+            pathname === ROUTES.JathrePolice ||
+            pathname === ROUTES.WAChat ||
+            pathname.startsWith(ROUTES.WAChat + "/") ||
+            pathname === ROUTES.Workspace
+          );
+        }
+        if (roleKey === "bbmp" || roleKey === "nagarasabha") {
+          return (
+            pathname === ROUTES.JathreBbmp ||
+            pathname === ROUTES.WAChat ||
+            pathname.startsWith(ROUTES.WAChat + "/") ||
+            pathname === ROUTES.Workspace
+          );
+        }
       }
 
       if (pathname === "/" || pathname === ROUTES.Dashboard) {

@@ -25,6 +25,8 @@ import jathreTicketService, { buildDepartmentMongoFilter } from '../services/jat
 import jathreConfigService from '../services/jathre-config.service.js';
 import jathreBotService from '../services/jathre-bot.service.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
+import { getWhatsAppMediaUrl } from '../utils/whatsapp-message-handler.js';
+import axios from 'axios';
 import { buildJathreSahayakaFlow, JATHRE_FLOW_NAME } from '../scripts/seed-jathre-flow.js';
 import automationCache from '../utils/automation-cache.js';
 import AWSStorage from '../utils/aws-storage.js';
@@ -1011,21 +1013,96 @@ export const checkStorageBucket = async (req, res) => {
     }
 
     const ensureRes = await storage.ensureBucketExists();
+    if (!ensureRes.ok) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          configured: true,
+          mode: ensureRes.provider || 'cloud',
+          bucket: ensureRes.bucket || storage.config.bucket || storage.config.gcsBucket,
+          ok: false,
+          created: Boolean(ensureRes.created),
+          message: ensureRes.message || 'Bucket verification failed'
+        }
+      });
+    }
+
+    let smokeUrl = null;
+    try {
+      smokeUrl = await storage.uploadFile(
+        {
+          buffer: Buffer.from(`jathre-storage-healthcheck-${Date.now()}`),
+          originalname: `healthcheck-${Date.now()}.txt`,
+          mimetype: 'text/plain'
+        },
+        'uploads/healthcheck'
+      );
+      await storage.deleteObject(smokeUrl);
+    } catch (uploadErr) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          configured: true,
+          mode: ensureRes.provider || 'cloud',
+          bucket: ensureRes.bucket || storage.config.bucket || storage.config.gcsBucket,
+          ok: false,
+          created: Boolean(ensureRes.created),
+          message: `Bucket exists but write test failed: ${uploadErr.message}`
+        }
+      });
+    }
+
     return res.status(200).json({
       success: true,
       data: {
         configured: true,
         mode: ensureRes.provider || 'cloud',
-        bucket: ensureRes.bucket || storage.config.bucket,
-        ok: Boolean(ensureRes.ok),
+        bucket: ensureRes.bucket || storage.config.bucket || storage.config.gcsBucket,
+        ok: true,
         created: Boolean(ensureRes.created),
-        message: ensureRes.ok
-          ? `Bucket "${ensureRes.bucket}" ready (${ensureRes.created ? 'created' : 'verified'})`
-          : (ensureRes.message || 'Bucket check failed')
+        smoke_tested: true,
+        message: `Bucket "${ensureRes.bucket}" verified & write/read test succeeded`
       }
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message || 'Storage check failed' });
+  }
+};
+
+export const proxyIncidentPhoto = async (req, res) => {
+  try {
+    const mediaId = String(req.params.mediaId || '').trim();
+    if (!mediaId) {
+      return res.status(400).json({ success: false, message: 'Media ID is required' });
+    }
+    const ownerId = getWorkspaceOwnerId(req);
+    const config = await jathreConfigService.ensureConfig(ownerId);
+    let phoneDoc = config?.whatsapp_phone_number_id
+      ? await WhatsappPhoneNumber.findById(config.whatsapp_phone_number_id).populate('waba_id').lean()
+      : null;
+    if (!phoneDoc?.waba_id?.access_token) {
+      phoneDoc = await WhatsappPhoneNumber.findOne({ user_id: ownerId, deleted_at: null })
+        .sort({ is_active: -1, updatedAt: -1 })
+        .populate('waba_id')
+        .lean();
+    }
+    const accessToken = phoneDoc?.waba_id?.access_token;
+    if (!accessToken) {
+      return res.status(404).json({ success: false, message: 'WABA token unavailable to fetch media' });
+    }
+
+    const mediaUrl = await getWhatsAppMediaUrl(mediaId, accessToken);
+    const mediaRes = await axios.get(mediaUrl, {
+      responseType: 'arraybuffer',
+      headers: { Authorization: `Bearer ${accessToken}` },
+      timeout: 15000
+    });
+    res.setHeader('Content-Type', mediaRes.headers['content-type'] || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return res.send(Buffer.from(mediaRes.data));
+  } catch (err) {
+    console.warn('[Jathre] proxyIncidentPhoto failed:', err.message);
+    return res.status(502).json({ success: false, message: 'Failed to load WhatsApp photo' });
   }
 };
 
@@ -1095,28 +1172,34 @@ export const upsertAccessAccount = async (req, res) => {
     }
 
     const normalizedEmail = String(email).toLowerCase().trim();
-    const agentRole = await Role.findOne({ name: 'agent', deleted_at: null }).lean();
+    const [agentRole, userRole] = await Promise.all([
+      Role.findOne({ name: 'agent', deleted_at: null }).lean(),
+      Role.findOne({ name: 'user', deleted_at: null }).lean()
+    ]);
     if (!agentRole) {
       return res.status(500).json({ success: false, message: 'agent role not found in database' });
     }
 
-    let team = await Team.findOne({ user_id: ownerId, name: spec.teamName, deleted_at: null });
-    if (!team) {
-      team = await Team.create({
-        user_id: ownerId,
-        name: spec.teamName,
-        description: `Auto-created for ${spec.teamName}`,
-        status: 'active'
-      });
-      const perms = await Permission.find({
-        slug: { $in: spec.perms }
-      }).lean();
-      for (const perm of perms) {
-        await TeamPermission.findOneAndUpdate(
-          { team_id: team._id, permission_id: perm._id },
-          { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
-          { upsert: true }
-        );
+    let team = null;
+    if (deskUpper !== 'ADMIN') {
+      team = await Team.findOne({ user_id: ownerId, name: spec.teamName, deleted_at: null });
+      if (!team) {
+        team = await Team.create({
+          user_id: ownerId,
+          name: spec.teamName,
+          description: `Auto-created for ${spec.teamName}`,
+          status: 'active'
+        });
+        const perms = await Permission.find({
+          slug: { $in: spec.perms }
+        }).lean();
+        for (const perm of perms) {
+          await TeamPermission.findOneAndUpdate(
+            { team_id: team._id, permission_id: perm._id },
+            { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
+            { upsert: true }
+          );
+        }
       }
     }
 
@@ -1134,8 +1217,21 @@ export const upsertAccessAccount = async (req, res) => {
       { $set: { workspace_id: workspace._id } }
     ).catch(() => {});
 
-    let user = await User.findOne({ email: normalizedEmail, deleted_at: null });
+    let user = await User.findOne({ email: normalizedEmail, deleted_at: null }).populate('role_id', 'name');
     if (user) {
+      const existingRoleName = String(user.role_id?.name || '').toLowerCase();
+      const isExistingAdminAccount =
+        String(user._id) === String(ownerId) ||
+        existingRoleName === 'super_admin' ||
+        existingRoleName === 'user';
+
+      if (isExistingAdminAccount && deskUpper !== 'ADMIN') {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot convert admin account (${normalizedEmail}) to ${deskUpper}. Please create a separate email (e.g. volunteer@jathre.local) for volunteer or officer logins.`
+        });
+      }
+
       // Allow linking unassigned accounts or super_admin reassignments; prevent hijacking another workspace's user
       const belongsHere =
         !user.created_by ||
@@ -1145,10 +1241,17 @@ export const upsertAccessAccount = async (req, res) => {
       if (!belongsHere) {
         return res.status(409).json({ success: false, message: 'Email is already registered to another workspace' });
       }
+
       user.name = String(name).trim();
       user.role_key = spec.roleKey;
-      user.team_id = team._id;
-      if (String(user._id) !== String(ownerId)) {
+      if (deskUpper === 'ADMIN') {
+        user.team_id = null;
+        user.created_by = null;
+        if (existingRoleName !== 'super_admin' && userRole?._id) {
+          user.role_id = userRole._id;
+        }
+      } else {
+        user.team_id = team?._id || null;
         user.created_by = ownerId;
         user.role_id = agentRole._id;
       }
@@ -1170,10 +1273,10 @@ export const upsertAccessAccount = async (req, res) => {
         email: normalizedEmail,
         password: hashedPassword,
         phone: phone ? String(phone).trim() : null,
-        role_id: agentRole._id,
+        role_id: deskUpper === 'ADMIN' ? (userRole?._id || agentRole._id) : agentRole._id,
         role_key: spec.roleKey,
-        team_id: team._id,
-        created_by: ownerId,
+        team_id: deskUpper === 'ADMIN' ? null : (team?._id || null),
+        created_by: deskUpper === 'ADMIN' ? null : ownerId,
         email_verified: true,
         is_verified: true,
         status: true
