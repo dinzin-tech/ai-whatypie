@@ -2,8 +2,9 @@
 "use client";
 
 import { useState } from "react";
-import { Kanban, List, Plus, Search, Lock, Send, X } from "lucide-react";
+import { Camera, ExternalLink, Kanban, List, MapPin, Plus, Search, Lock, Send, X } from "lucide-react";
 import { toast } from "sonner";
+import { resolveUploadsUrl } from "@/src/lib/storage-url";
 import {
   useCreateJathreIncidentMutation,
   useGetJathreIncidentDetailQuery,
@@ -274,7 +275,16 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
                         {inc.department || "GENERAL"}
                       </span>
                     </td>
-                    <td className="py-3 px-4 font-medium text-slate-800">{inc.category}</td>
+                    <td className="py-3 px-4 font-medium text-slate-800">
+                      <div className="flex items-center gap-1.5">
+                        <span>{inc.category}</span>
+                        {inc.photo_url && (
+                          <span title="Photo attached" className="inline-flex items-center">
+                            <Camera size={12} className="text-emerald-600 shrink-0" />
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3 px-4">
                       <span className={`px-2 py-0.5 rounded-full border font-semibold ${PRIORITY_BADGE_MAP[inc.priority] || ""}`}>
                         {inc.priority}
@@ -367,14 +377,55 @@ export default function JathreIncidentsTab({ departmentScope = null, selectedTic
                   <div><span className="font-semibold text-slate-500">Department:</span> <span className={`px-2 py-0.5 rounded border font-bold ${DEPARTMENT_BADGE_MAP[detailIncident.department || "GENERAL"] || ""}`}>{detailIncident.department || "GENERAL"}</span></div>
                   <div><span className="font-semibold text-slate-500">Priority:</span> <span className={`px-2 py-0.5 rounded border font-semibold ${PRIORITY_BADGE_MAP[detailIncident.priority] || ""}`}>{detailIncident.priority}</span></div>
                   <div><span className="font-semibold text-slate-500">Status:</span> <span className={`px-2 py-0.5 rounded border font-semibold ${STATUS_BADGE_MAP[detailIncident.status] || ""}`}>{detailIncident.status}</span></div>
-                  <div className="sm:col-span-2"><span className="font-semibold text-slate-500">Location:</span> <span className="text-slate-900">{detailIncident.location_text || "—"}</span></div>
+                  <div className="sm:col-span-2">
+                    <span className="font-semibold text-slate-500">Location:</span>{" "}
+                    <span className="text-slate-900">{detailIncident.location_text || "—"}</span>
+                    {typeof detailIncident.latitude === "number" && typeof detailIncident.longitude === "number" && (
+                      <a
+                        href={`https://maps.google.com/?q=${detailIncident.latitude},${detailIncident.longitude}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ml-2 inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
+                      >
+                        <MapPin size={12} /> {detailIncident.latitude.toFixed(5)}, {detailIncident.longitude.toFixed(5)} <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
                   <div className="sm:col-span-2"><span className="font-semibold text-slate-500">Description:</span> <p className="mt-1 text-slate-900 text-sm">{detailIncident.description}</p></div>
-                  {detailIncident.photo_url && (
-                    <div className="sm:col-span-2">
-                      <span className="font-semibold text-slate-500">Photo Reference:</span>{" "}
-                      <span className="text-emerald-700 font-mono">{detailIncident.photo_url}</span>
-                    </div>
-                  )}
+                  {detailIncident.photo_url && (() => {
+                    const resolvedPhoto = detailIncident.photo_url.startsWith("http")
+                      ? detailIncident.photo_url
+                      : detailIncident.photo_url.startsWith("/uploads/")
+                      ? resolveUploadsUrl(detailIncident.photo_url)
+                      : null;
+                    return (
+                      <div className="sm:col-span-2 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-500">Attached Photo:</span>
+                          {resolvedPhoto && (
+                            <a
+                              href={resolvedPhoto}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
+                            >
+                              Open Full Image <ExternalLink size={12} />
+                            </a>
+                          )}
+                        </div>
+                        {resolvedPhoto ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={resolvedPhoto}
+                            alt={`Incident ${detailIncident.ticket_id}`}
+                            className="max-h-64 rounded-xl border border-emerald-200 object-contain bg-white"
+                          />
+                        ) : (
+                          <span className="text-emerald-700 font-mono">{detailIncident.photo_url}</span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <form onSubmit={handleSaveUpdate} className="space-y-3 border border-emerald-200 rounded-xl p-4">

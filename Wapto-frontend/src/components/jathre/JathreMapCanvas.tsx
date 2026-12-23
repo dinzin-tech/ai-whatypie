@@ -3,6 +3,7 @@
 
 import { useMemo } from "react";
 import { MapContainer, TileLayer, CircleMarker, Popup, useMapEvents } from "react-leaflet";
+import { resolveUploadsUrl } from "@/src/lib/storage-url";
 
 interface MapCanvasProps {
   incidents: any[];
@@ -78,19 +79,30 @@ export default function JathreMapCanvas({
                   <div className="font-bold text-slate-900">
                     {cluster.items.length} Incident{cluster.items.length > 1 ? "s" : ""} in area
                   </div>
-                  {cluster.items.slice(0, 5).map((item) => (
-                    <div key={item._id} className="border-t pt-1">
-                      <button
-                        type="button"
-                        onClick={() => onSelectTicket(item._id)}
-                        className="font-mono font-bold text-emerald-700 hover:underline"
-                      >
-                        {item.ticket_id}
-                      </button>{" "}
-                      <span>({item.priority})</span>
-                      <div className="text-slate-600">{item.category} • {item.location_text}</div>
-                    </div>
-                  ))}
+                  {cluster.items.slice(0, 5).map((item) => {
+                    const thumb = item.photo_url
+                      ? (item.photo_url.startsWith("http") ? item.photo_url : item.photo_url.startsWith("/uploads/") ? resolveUploadsUrl(item.photo_url) : null)
+                      : null;
+                    return (
+                      <div key={item._id} className="border-t pt-1 space-y-1">
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => onSelectTicket(item._id)}
+                            className="font-mono font-bold text-emerald-700 hover:underline"
+                          >
+                            {item.ticket_id}
+                          </button>{" "}
+                          <span>({item.priority})</span>
+                        </div>
+                        <div className="text-slate-600">{item.category} • {item.location_text}</div>
+                        {thumb && (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img src={thumb} alt={item.ticket_id} className="w-full max-h-24 object-cover rounded border border-emerald-100" />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </Popup>
             </CircleMarker>

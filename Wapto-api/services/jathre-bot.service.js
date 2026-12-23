@@ -28,6 +28,7 @@ import {
 } from './jathre-i18n.service.js';
 import { normalizeStoredPhone } from '../utils/phone-normalization.js';
 import { callAIModel } from '../utils/ai-utils.js';
+import { getWhatsAppMediaUrl, downloadAndStoreMedia } from '../utils/whatsapp-message-handler.js';
 
 const PHONE_CACHE = new Map();
 const PHONE_CACHE_TTL_MS = 60 * 1000;
@@ -168,8 +169,58 @@ class JathreBotService {
     }
   }
 
+  async resolveAndPersistPhoto(ctx, messagePayload) {
+    const raw = extractPhotoFromPayload(messagePayload);
+    if (!raw) return null;
+    if (!raw.startsWith('wa_media:')) return raw;
+
+    const mediaId = raw.replace('wa_media:', '').trim();
+    const accessToken = ctx.phoneDoc?.waba_id?.access_token;
+    if (!mediaId || !accessToken) return raw;
+
+    try {
+      const mediaUrl = await getWhatsAppMediaUrl(mediaId, accessToken);
+      const mimeType = messagePayload?.messageContext?.image?.mime_type || 'image/jpeg';
+      const storedUrl = await downloadAndStoreMedia(mediaUrl, accessToken, mimeType, 'image', ctx.userId);
+      return storedUrl || raw;
+    } catch (err) {
+      console.warn('[JathreBot] Photo fallback download failed:', err.message);
+      return raw;
+    }
+  }
+
+  sanitizeInteractivePayload(base) {
+    const out = { ...base };
+    if (out.footerText) out.footerText = String(out.footerText).trim().slice(0, 60);
+    if (out.interactiveType === 'button' && Array.isArray(out.buttonParams)) {
+      out.buttonParams = out.buttonParams
+        .slice(0, 3)
+        .map((b, idx) => ({
+          id: String(b.id || `btn_${idx}`).slice(0, 256),
+          title: String(b.title || `Option ${idx + 1}`).trim().slice(0, 20) || `Opt ${idx + 1}`
+        }));
+    }
+    if (out.interactiveType === 'list' && out.listParams) {
+      const items = Array.isArray(out.listParams.items) ? out.listParams.items.slice(0, 10) : [];
+      out.listParams = {
+        ...out.listParams,
+        header: String(out.listParams.header || 'Menu').trim().slice(0, 60),
+        body: String(out.messageText || out.listParams.body || 'Please select an option').slice(0, 1024),
+        buttonTitle: String(out.listParams.buttonTitle || 'Select').trim().slice(0, 20),
+        sectionTitle: String(out.listParams.sectionTitle || 'Options').trim().slice(0, 24),
+        ...(out.listParams.footer ? { footer: String(out.listParams.footer).trim().slice(0, 60) } : {}),
+        items: items.map((it, idx) => ({
+          id: String(it.id || `item_${idx}`).slice(0, 200),
+          title: String(it.title || `Option ${idx + 1}`).trim().slice(0, 24) || `Option ${idx + 1}`,
+          description: String(it.description || '').trim().slice(0, 72)
+        }))
+      };
+    }
+    return out;
+  }
+
   async sendSafe(ctx, payload) {
-    const base = {
+    const rawBase = {
       recipientNumber: ctx.visitorPhone,
       whatsappPhoneNumberId: ctx.whatsappPhoneNumberId,
       contactId: ctx.contactId || undefined,
@@ -177,12 +228,30 @@ class JathreBotService {
       ...(ctx.phoneDoc ? { whatsappPhoneNumber: ctx.phoneDoc } : {}),
       ...payload
     };
+    const base = rawBase.messageType === 'interactive'
+      ? this.sanitizeInteractivePayload(rawBase)
+      : rawBase;
+
+    // WhatsApp interactive body max is 1024 chars — downgrade cleanly to text when longer
+    if (base.messageType === 'interactive' && String(base.messageText || '').length > 1000) {
+      const fallbackText = this.buildInteractiveFallbackText(base);
+      return unifiedWhatsAppService.sendMessage(ctx.userId, {
+        ...base,
+        messageType: 'text',
+        interactiveType: undefined,
+        buttonParams: undefined,
+        listParams: undefined,
+        footerText: undefined,
+        messageText: fallbackText
+      });
+    }
 
     try {
       return await unifiedWhatsAppService.sendMessage(ctx.userId, base);
     } catch (err) {
-      // If interactive message fails (e.g. unsupported client/provider), automatically fall back to numbered text!
+      // If interactive message fails (e.g. unsupported client/provider or #131009), automatically fall back to numbered text!
       if (base.messageType === 'interactive') {
+        console.warn('[JathreBot] Interactive send failed, falling back to text:', err.message);
         const fallbackText = this.buildInteractiveFallbackText(base);
         return unifiedWhatsAppService.sendMessage(ctx.userId, {
           ...base,
@@ -190,6 +259,7 @@ class JathreBotService {
           interactiveType: undefined,
           buttonParams: undefined,
           listParams: undefined,
+          footerText: undefined,
           messageText: fallbackText
         });
       }
@@ -416,10 +486,25 @@ class JathreBotService {
       return { handled: true, action: 'main_menu' };
     }
 
-    // If human handover is active, NEVER allow AI/bot to pretend to be a human responder!
-    if (session.human_handover_active) {
+    const isEntryKeywordGlobal = ENTRY_KEYWORDS.some((kw) => lowerText === kw);
+    const isAnyGlobalInteractive =
+      cleanInteractive.startsWith('js:menu:') ||
+      cleanInteractive.startsWith('js:lang:') ||
+      cleanInteractive.startsWith('js:loc:') ||
+      cleanInteractive.startsWith('js:probcat:') ||
+      cleanInteractive === 'js:lf:lost' ||
+      cleanInteractive === 'js:lf:found';
+
+    // If human handover is active, allow explicit menu/entry/interactive buttons to re-enter bot,
+    // while keeping normal free-text messages paused so AI never pretends to be a human agent.
+    if (session.human_handover_active && !isEntryKeywordGlobal && !isAnyGlobalInteractive) {
       await session.save();
       return { handled: true, action: 'human_handover_paused' };
+    }
+
+    if (session.human_handover_active && (isEntryKeywordGlobal || isAnyGlobalInteractive)) {
+      session.human_handover_active = false;
+      session.invalid_attempts = 0;
     }
 
     // Global trigger: Human handover keywords
@@ -474,7 +559,7 @@ class JathreBotService {
 
     // Entry greeting keywords
     const isEntryKeyword = ENTRY_KEYWORDS.some((kw) => lowerText === kw);
-    if (isEntryKeyword || (!session.language && session.step === 'idle')) {
+    if (isEntryKeyword || (!session.language && session.step === 'idle' && !isAnyGlobalInteractive)) {
       session.invalid_attempts = 0;
       if (!session.language) {
         session.step = 'awaiting_language';
@@ -492,6 +577,29 @@ class JathreBotService {
     }
 
     const lang = session.language || 'en';
+
+    // Global interactive menu & list selections — always respond even if tapped from an older message in chat!
+    if (cleanInteractive.startsWith('js:menu:')) {
+      const opt = cleanInteractive.replace('js:menu:', '');
+      return this.enterMenuOption(ctx, session, lang, opt);
+    }
+    if (cleanInteractive.startsWith('js:loc:')) {
+      session.flow_type = 'LOCATION_DIRECTIONS';
+      session.step = 'loc_category';
+      return this.handleLocationDirectionsFlow(ctx, session, lang, rawText, cleanInteractive);
+    }
+    if (cleanInteractive.startsWith('js:probcat:')) {
+      session.flow_type = 'REPORT_PROBLEM';
+      session.step = 'prob_category';
+      session.draft_data = {};
+      return this.handleProblemFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload);
+    }
+    if (cleanInteractive === 'js:lf:lost' || cleanInteractive === 'js:lf:found') {
+      session.flow_type = 'LOST_FOUND';
+      session.step = 'lf_branch';
+      session.draft_data = {};
+      return this.handleLostFoundFlow(ctx, session, lang, rawText, cleanInteractive, messagePayload);
+    }
 
     // Direct critical missing-person keyword detection even from idle/menu
     if (
@@ -862,7 +970,7 @@ class JathreBotService {
     }
 
     if (session.step === 'prob_photo') {
-      const photoUrl = extractPhotoFromPayload(messagePayload);
+      const photoUrl = await this.resolveAndPersistPhoto(ctx, messagePayload);
       if (photoUrl) {
         draft.photo_url = photoUrl;
       }
@@ -1042,7 +1150,7 @@ class JathreBotService {
     }
 
     if (session.step === 'lf_photo') {
-      const photoUrl = extractPhotoFromPayload(messagePayload);
+      const photoUrl = await this.resolveAndPersistPhoto(ctx, messagePayload);
       if (photoUrl) draft.photo_url = photoUrl;
       session.draft_data = draft;
       session.step = 'lf_handed_over';

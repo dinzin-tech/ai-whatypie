@@ -95,6 +95,9 @@ export const jathreApi = baseApi
         query: (body) => ({ url: "/jathre/access-accounts", method: "POST", body }),
         invalidatesTags: ["JathreConfig"],
       }),
+      checkJathreStorageBucket: builder.mutation<any, void>({
+        query: () => ({ url: "/jathre/storage/check", method: "POST" }),
+      }),
     }),
   });
 
@@ -120,4 +123,5 @@ export const {
   usePurgeJathreExpiredMutation,
   useGetJathreAccessAccountsQuery,
   useUpsertJathreAccessAccountMutation,
+  useCheckJathreStorageBucketMutation,
 } = jathreApi;

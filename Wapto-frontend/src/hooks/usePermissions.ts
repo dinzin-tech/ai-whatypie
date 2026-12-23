@@ -55,6 +55,11 @@ export const usePermissions = () => {
 
   const getFirstAvailableRoute = useCallback(
     (overridePermissions?: string[]): string => {
+      const roleKey = String(user?.role_key || "").toLowerCase();
+      if (roleKey === "jathre_volunteer") return ROUTES.JathreSahayaka;
+      if (roleKey === "police") return ROUTES.JathrePolice;
+      if (roleKey === "bbmp" || roleKey === "nagarasabha") return ROUTES.JathreBbmp;
+
       if (hasPermission("view.dashboard", overridePermissions)) return ROUTES.Dashboard;
 
       const sortedItems = [...MENUITEMS].sort((a, b) => a.order - b.order);
@@ -66,11 +71,37 @@ export const usePermissions = () => {
       
       return ROUTES.Workspace; // Fallback to workspace selection if no menu items are available
     },
-    [hasPermission]
+    [hasPermission, user?.role_key]
   );
 
   const isRoutePermitted = useCallback(
     (pathname: string, overridePermissions?: string[]): boolean => {
+      const roleKey = String(user?.role_key || "").toLowerCase();
+      if (roleKey === "jathre_volunteer") {
+        return (
+          pathname === ROUTES.JathreSahayaka ||
+          pathname === ROUTES.WAChat ||
+          pathname.startsWith(ROUTES.WAChat + "/") ||
+          pathname === ROUTES.Workspace
+        );
+      }
+      if (roleKey === "police") {
+        return (
+          pathname === ROUTES.JathrePolice ||
+          pathname === ROUTES.WAChat ||
+          pathname.startsWith(ROUTES.WAChat + "/") ||
+          pathname === ROUTES.Workspace
+        );
+      }
+      if (roleKey === "bbmp" || roleKey === "nagarasabha") {
+        return (
+          pathname === ROUTES.JathreBbmp ||
+          pathname === ROUTES.WAChat ||
+          pathname.startsWith(ROUTES.WAChat + "/") ||
+          pathname === ROUTES.Workspace
+        );
+      }
+
       if (pathname === "/" || pathname === ROUTES.Dashboard) {
         return hasPermission("view.dashboard", overridePermissions);
       }
@@ -88,7 +119,7 @@ export const usePermissions = () => {
 
       return true;
     },
-    [hasPermission, user?.role]
+    [hasPermission, user?.role, user?.role_key]
   );
 
   return {

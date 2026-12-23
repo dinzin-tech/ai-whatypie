@@ -25,6 +25,7 @@ import jathreBotService from '../services/jathre-bot.service.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
 import { buildJathreSahayakaFlow, JATHRE_FLOW_NAME } from '../scripts/seed-jathre-flow.js';
 import automationCache from '../utils/automation-cache.js';
+import AWSStorage from '../utils/aws-storage.js';
 
 function getWorkspaceOwnerId(req) {
   return req.user?.owner_id || req.user?.id || req.user?._id;
@@ -472,30 +473,45 @@ export const getIncidentMapPoints = async (req, res) => {
     const { category, priority, include_unverified } = req.query;
     const effectiveDept = resolveEffectiveDepartment(req);
     const deptFilter = effectiveDept ? buildDepartmentMongoFilter(effectiveDept) : null;
+    const roleKey = String(req.user?.role_key || '').toLowerCase();
+    const canSeeRestrictedPins =
+      isOwnerOrAdmin(req.user) ||
+      ['police', 'operations_manager', 'emergency_liaison', 'community_admin'].includes(roleKey);
 
     const query = {
       user_id: userId,
       deleted_at: null,
       latitude: { $ne: null },
       longitude: { $ne: null },
-      // Do NOT expose missing-person incidents on general map view
-      category: { $ne: 'MISSING_PERSON' },
-      is_restricted: false,
+      ...(canSeeRestrictedPins ? {} : { category: { $ne: 'MISSING_PERSON' }, is_restricted: false }),
       ...(deptFilter || {})
     };
 
-    if (category && category !== 'MISSING_PERSON' && JATHRE_CATEGORIES.includes(String(category))) {
-      query.category = String(category);
+    if (category && JATHRE_CATEGORIES.includes(String(category))) {
+      if (String(category) !== 'MISSING_PERSON' || canSeeRestrictedPins) {
+        query.category = String(category);
+      }
     }
     if (priority && JATHRE_PRIORITIES.includes(String(priority))) {
       query.priority = String(priority);
     }
 
-    const incidents = await JathreIncident.find(query)
-      .select('ticket_id category department subcategory priority status location_text latitude longitude created_at assigned_team')
+    const rawIncidents = await JathreIncident.find(query)
+      .select('ticket_id category department subcategory priority status location_text latitude longitude photo_url created_at assigned_team is_restricted')
       .sort({ created_at: -1 })
       .limit(500)
       .lean();
+
+    const incidents = rawIncidents.map((inc) => {
+      if (inc.category === 'MISSING_PERSON') {
+        return {
+          ...inc,
+          subcategory: 'Restricted Missing Person Case',
+          photo_url: null
+        };
+      }
+      return inc;
+    });
 
     const locQuery = {
       user_id: userId,
@@ -971,11 +987,50 @@ export const purgeExpiredData = async (req, res) => {
   }
 };
 
+// ---------- STORAGE BUCKET HEALTH & VERIFY ----------
+export const checkStorageBucket = async (req, res) => {
+  try {
+    if (!isOwnerOrAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: 'Forbidden' });
+    }
+    const storage = await AWSStorage.fromSettingsOrEnv();
+    if (!storage.isConfigured()) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          configured: false,
+          mode: 'local_uploads',
+          bucket: null,
+          message: 'Cloud bucket (GCS / S3) not configured; storing images in local /uploads/whatsapp/image.'
+        }
+      });
+    }
+
+    const ensureRes = await storage.ensureBucketExists();
+    return res.status(200).json({
+      success: true,
+      data: {
+        configured: true,
+        mode: ensureRes.provider || 'cloud',
+        bucket: ensureRes.bucket || storage.config.bucket,
+        ok: Boolean(ensureRes.ok),
+        created: Boolean(ensureRes.created),
+        message: ensureRes.ok
+          ? `Bucket "${ensureRes.bucket}" ready (${ensureRes.created ? 'created' : 'verified'})`
+          : (ensureRes.message || 'Bucket check failed')
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || 'Storage check failed' });
+  }
+};
+
 // ---------- DEPARTMENT & ADMIN ACCESS ACCOUNTS ----------
 const DESK_ACCOUNT_ROLES = {
-  POLICE: { roleKey: 'police', teamName: 'Jathre Police Desk' },
-  BBMP: { roleKey: 'bbmp', teamName: 'Jathre Nagarasabha / BBMP Desk' },
-  ADMIN: { roleKey: 'community_admin', teamName: 'Jathre Admin Desk' }
+  POLICE: { roleKey: 'police', teamName: 'Jathre Police Desk', perms: ['view.dashboard', 'manage.conversations', 'view.contacts'] },
+  BBMP: { roleKey: 'bbmp', teamName: 'Jathre Nagarasabha / BBMP Desk', perms: ['view.dashboard', 'manage.conversations', 'view.contacts'] },
+  VOLUNTEER: { roleKey: 'jathre_volunteer', teamName: 'Jathre Volunteer (Dashboard + Chat)', perms: ['manage.conversations'] },
+  ADMIN: { roleKey: 'community_admin', teamName: 'Jathre Admin Desk', perms: ['view.dashboard', 'manage.conversations', 'view.contacts'] }
 };
 
 export const listAccessAccounts = async (req, res) => {
@@ -1005,6 +1060,8 @@ export const listAccessAccounts = async (req, res) => {
           ? 'POLICE'
           : (u.role_key === 'bbmp' || u.role_key === 'nagarasabha')
           ? 'BBMP'
+          : u.role_key === 'jathre_volunteer'
+          ? 'VOLUNTEER'
           : 'ADMIN',
       status: u.status,
       last_login: u.last_login
@@ -1027,7 +1084,7 @@ export const upsertAccessAccount = async (req, res) => {
     const deskUpper = String(desk || '').toUpperCase();
     const spec = DESK_ACCOUNT_ROLES[deskUpper];
     if (!spec) {
-      return res.status(400).json({ success: false, message: 'desk must be POLICE, BBMP, or ADMIN' });
+      return res.status(400).json({ success: false, message: 'desk must be POLICE, BBMP, VOLUNTEER, or ADMIN' });
     }
     if (!name || !email) {
       return res.status(400).json({ success: false, message: 'name and email are required' });
@@ -1048,7 +1105,7 @@ export const upsertAccessAccount = async (req, res) => {
         status: 'active'
       });
       const perms = await Permission.find({
-        slug: { $in: ['view.dashboard', 'manage.conversations', 'view.contacts'] }
+        slug: { $in: spec.perms }
       }).lean();
       for (const perm of perms) {
         await TeamPermission.findOneAndUpdate(

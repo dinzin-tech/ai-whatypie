@@ -32,8 +32,9 @@ const { default: jathreTicketService } = await import('../services/jathre-ticket
 const { default: jathreConfigService } = await import('../services/jathre-config.service.js');
 const { default: unifiedWhatsAppService } = await import('../services/whatsapp/unified-whatsapp.service.js');
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
-const { getIncidentDetail, listIncidents, upsertLocation } = await import('../controllers/jathre.controller.js');
+const { getIncidentDetail, listIncidents, upsertLocation, getIncidentMapPoints } = await import('../controllers/jathre.controller.js');
 const { resolveDepartment } = await import('../services/jathre-ticket.service.js');
+const { default: AWSStorage } = await import('../utils/aws-storage.js');
 const { buildJathreSahayakaFlow, resolveJathrePhone } = await import('../scripts/seed-jathre-flow.js');
 const { default: automationEngine } = await import('../utils/automation-engine.js');
 const { default: automationCache } = await import('../utils/automation-cache.js');
@@ -915,4 +916,120 @@ test('Department routing & isolation: Police vs Nagarasabha/BBMP vs Admin + Map 
   assert.strictEqual(rLoc.action, 'loc_displayed');
   assert.ok(h.state.messagesSent.at(-1).messageText.includes('East Gate Public Toilet'));
   assert.ok(h.state.messagesSent.at(-1).messageText.includes('13.1005,77.3931'));
+});
+
+test('Button/trigger reliability & map pins across Admin, Police, and BBMP + storage bucket config', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  // 1. Stale waitingExecution in another flow must NOT block Jathre Sahayaka phone 772106959316644
+  const origExecFindOne = AutomationExecution.findOne;
+  const origGetFlows = automationCache.getUserActiveFlows;
+  const origContactFindOne = Contact.findOne;
+  t.after(() => {
+    AutomationExecution.findOne = origExecFindOne;
+    automationCache.getUserActiveFlows = origGetFlows;
+    Contact.findOne = origContactFindOne;
+  });
+
+  AutomationExecution.findOne = () => makeQueryMock({ _id: 'stale_exec', status: 'waiting', input_data: { whatsappPhoneNumberId: h.phoneMongoId } });
+  automationCache.getUserActiveFlows = async () => [];
+  const cBtn = h.makeContactObj('919800000088', 'c_btn');
+  Contact.findOne = () => makeQueryMock(cBtn);
+
+  const evt = {
+    message: 'HI',
+    senderNumber: '919800000088',
+    recipientNumber: '+917411001943',
+    messageType: 'text',
+    userId: h.userId,
+    whatsappPhoneNumberId: h.phoneMongoId,
+    phoneNumberId: '772106959316644',
+    contactId: 'c_btn'
+  };
+  await automationEngine.handleMessageReceived(evt);
+  assert.strictEqual(evt._handledByConcierge, true);
+
+  // 2. Clicking old menu/location interactive buttons while mid-flow or after handover still works!
+  await h.sendVisitorTurn({ phone: '919800000088', contactId: 'c_btn', interactiveId: 'js:lang:en' });
+  await h.sendVisitorTurn({ phone: '919800000088', contactId: 'c_btn', interactiveId: 'js:menu:1' }); // mid-flow prob_category
+  // Now visitor taps an older Main Menu button js:menu:7 instead of picking a problem category:
+  const rJump = await h.sendVisitorTurn({ phone: '919800000088', contactId: 'c_btn', interactiveId: 'js:menu:7' });
+  assert.strictEqual(rJump.action, 'enter_general');
+
+  // Even after human handover, tapping js:menu:1 re-engages the bot cleanly:
+  await h.sendVisitorTurn({ phone: '919800000088', contactId: 'c_btn', message: 'HUMAN' });
+  const rReenter = await h.sendVisitorTurn({ phone: '919800000088', contactId: 'c_btn', interactiveId: 'js:menu:1' });
+  assert.strictEqual(rReenter.action, 'enter_problem_flow');
+
+  // 3. VIOLENCE & SANITATION tickets with GPS show on Admin, Police, and BBMP maps
+  h.state.incidents.push(
+    {
+      _id: 'map_pol_1',
+      ticket_id: 'JSH-20261223-0101',
+      user_id: h.userId,
+      category: 'VIOLENCE',
+      department: 'POLICE',
+      priority: 'CRITICAL',
+      status: 'ESCALATED',
+      location_text: 'Main Gate',
+      latitude: 13.1001,
+      longitude: 77.3921,
+      is_restricted: true,
+      deleted_at: null
+    },
+    {
+      _id: 'map_bbmp_1',
+      ticket_id: 'JSH-20261223-0102',
+      user_id: h.userId,
+      category: 'SANITATION',
+      department: 'BBMP',
+      priority: 'MEDIUM',
+      status: 'NEW',
+      location_text: 'Food Court',
+      latitude: 13.1002,
+      longitude: 77.3922,
+      is_restricted: false,
+      deleted_at: null
+    }
+  );
+
+  const origIncFind = JathreIncident.find;
+  t.after(() => { JathreIncident.find = origIncFind; });
+  JathreIncident.find = (q) => {
+    const rows = h.state.incidents.filter((inc) => {
+      if (inc.latitude == null || inc.longitude == null) return false;
+      if (q.is_restricted === false && inc.is_restricted) return false;
+      if (q.$or) {
+        return q.$or.some((b) => (b.department ? inc.department === b.department : false));
+      }
+      return true;
+    });
+    return makeQueryMock(rows);
+  };
+
+  const callMap = async (reqUser) => {
+    let body = null;
+    await getIncidentMapPoints(
+      { user: reqUser, query: {} },
+      { status() { return this; }, json(b) { body = b; return this; } }
+    );
+    return body.data.incidents;
+  };
+
+  const adminPins = await callMap({ id: h.userId, owner_id: h.userId, role: 'user' });
+  assert.strictEqual(adminPins.length, 2);
+
+  const policePins = await callMap({ id: 'u_p', owner_id: h.userId, role: 'agent', role_key: 'police' });
+  assert.strictEqual(policePins.length, 1);
+  assert.strictEqual(policePins[0].ticket_id, 'JSH-20261223-0101');
+
+  const bbmpPins = await callMap({ id: 'u_b', owner_id: h.userId, role: 'agent', role_key: 'bbmp' });
+  assert.strictEqual(bbmpPins.length, 1);
+  assert.strictEqual(bbmpPins[0].ticket_id, 'JSH-20261223-0102');
+
+  // 4. Verify GCS & S3 storage helper URL construction
+  const gcsStore = new AWSStorage({ gcsBucket: 'jathre-media-bucket' });
+  assert.strictEqual(gcsStore.isConfigured(), true);
+  assert.strictEqual(gcsStore.buildPublicUrl('uploads/whatsapp/image/test.jpg'), 'https://storage.googleapis.com/jathre-media-bucket/uploads/whatsapp/image/test.jpg');
 });

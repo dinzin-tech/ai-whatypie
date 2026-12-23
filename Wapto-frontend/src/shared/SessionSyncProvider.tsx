@@ -23,6 +23,7 @@ const SessionSyncProvider = ({ children }: { children: React.ReactNode }) => {
         name: session.user?.name || session.user?.email?.split("@")[0] || "User",
         email: session.user?.email || "",
         role: session.user?.role || "user",
+        role_key: (session.user as any)?.role_key ?? null,
         avatar: session.user?.image || undefined,
       };
 

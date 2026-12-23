@@ -34,13 +34,21 @@ const DEPT_TABS = [
   { id: "analytics", label: "Analytics", icon: BarChart3 },
 ] as const;
 
+const VOLUNTEER_TABS = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "incidents", label: "Incidents", icon: ClipboardList },
+  { id: "map", label: "Map View", icon: MapPin },
+  { id: "analytics", label: "Analytics", icon: BarChart3 },
+] as const;
+
 export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLICE" | "BBMP" }) {
   const { user } = useAppSelector((state) => state.auth);
   const roleKey = String(user?.role_key || "").toLowerCase();
   const isLockedPolice = roleKey === "police";
   const isLockedBbmp = roleKey === "bbmp" || roleKey === "nagarasabha";
+  const isVolunteerOnly = roleKey === "jathre_volunteer";
   const effectiveMode: "ALL" | "POLICE" | "BBMP" = isLockedPolice ? "POLICE" : isLockedBbmp ? "BBMP" : mode;
-  const isAdminUser = !isLockedPolice && !isLockedBbmp;
+  const isAdminUser = !isLockedPolice && !isLockedBbmp && !isVolunteerOnly;
 
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
@@ -76,7 +84,7 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
     setActiveTab("incidents");
   };
 
-  const tabs = effectiveMode === "ALL" ? ADMIN_TABS : DEPT_TABS;
+  const tabs = isVolunteerOnly ? VOLUNTEER_TABS : (effectiveMode === "ALL" ? ADMIN_TABS : DEPT_TABS);
 
   const headerConfig =
     effectiveMode === "POLICE"
@@ -201,10 +209,10 @@ export default function JathreDashboard({ mode = "ALL" }: { mode?: "ALL" | "POLI
         {activeTab === "map" && (
           <JathreMapTab departmentScope={departmentScope} onSelectTicket={handleOpenTicket} />
         )}
-        {effectiveMode === "ALL" && activeTab === "volunteers" && <JathreVolunteersTab />}
-        {effectiveMode === "ALL" && activeTab === "locations" && <JathreLocationsTab />}
+        {effectiveMode === "ALL" && isAdminUser && activeTab === "volunteers" && <JathreVolunteersTab />}
+        {effectiveMode === "ALL" && isAdminUser && activeTab === "locations" && <JathreLocationsTab />}
         {activeTab === "analytics" && <JathreAnalyticsTab departmentScope={departmentScope} />}
-        {effectiveMode === "ALL" && activeTab === "setup" && <JathreSetupQrTab />}
+        {effectiveMode === "ALL" && isAdminUser && activeTab === "setup" && <JathreSetupQrTab />}
       </div>
     </div>
   );

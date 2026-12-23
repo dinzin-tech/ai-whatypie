@@ -20,7 +20,7 @@ async function main() {
   const name = args.name ? String(args.name).trim() : null;
 
   if (!email) {
-    console.error('Usage: node scripts/grant-jathre-access.js --email=<email> [--desk=admin|super_admin|police|bbmp] [--password=<pass>] [--name="Full Name"]');
+    console.error('Usage: node scripts/grant-jathre-access.js --email=<email> [--desk=admin|super_admin|police|bbmp|volunteer] [--password=<pass>] [--name="Full Name"]');
     process.exit(1);
   }
 
@@ -30,18 +30,20 @@ async function main() {
       super_admin: 'super_admin',
       admin: 'user',
       police: 'agent',
-      bbmp: 'agent'
+      bbmp: 'agent',
+      volunteer: 'agent'
     };
     const roleKeyMap = {
       super_admin: 'community_admin',
       admin: 'community_admin',
       police: 'police',
-      bbmp: 'bbmp'
+      bbmp: 'bbmp',
+      volunteer: 'jathre_volunteer'
     };
 
     const targetRoleName = roleNameMap[desk];
     if (!targetRoleName) {
-      throw new Error(`Invalid --desk "${desk}". Use admin, super_admin, police, or bbmp.`);
+      throw new Error(`Invalid --desk "${desk}". Use admin, super_admin, police, bbmp, or volunteer.`);
     }
 
     const roleDoc = await Role.findOne({ name: targetRoleName, deleted_at: null }).lean();
@@ -55,12 +57,21 @@ async function main() {
 
     let teamId = null;
     if (targetRoleName === 'agent' && ownerId) {
-      const teamName = desk === 'police' ? 'Jathre Police Desk' : 'Jathre Nagarasabha / BBMP Desk';
+      const teamName =
+        desk === 'police'
+          ? 'Jathre Police Desk'
+          : desk === 'volunteer'
+          ? 'Jathre Volunteer (Dashboard + Chat)'
+          : 'Jathre Nagarasabha / BBMP Desk';
+      const permSlugs =
+        desk === 'volunteer'
+          ? ['manage.conversations']
+          : ['view.dashboard', 'manage.conversations', 'view.contacts'];
       let team = await Team.findOne({ user_id: ownerId, name: teamName, deleted_at: null });
       if (!team) {
         team = await Team.create({ user_id: ownerId, name: teamName, status: 'active' });
         const perms = await Permission.find({
-          slug: { $in: ['view.dashboard', 'manage.conversations', 'view.contacts'] }
+          slug: { $in: permSlugs }
         }).lean();
         for (const perm of perms) {
           await TeamPermission.findOneAndUpdate(

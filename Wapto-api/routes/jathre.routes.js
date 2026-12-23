@@ -21,7 +21,8 @@ import {
   testBotTurn,
   purgeExpiredData,
   listAccessAccounts,
-  upsertAccessAccount
+  upsertAccessAccount,
+  checkStorageBucket
 } from '../controllers/jathre.controller.js';
 
 const router = express.Router();
@@ -75,5 +76,6 @@ router.post('/bot/test-turn', testBotTurn);
 router.post('/retention/purge', purgeExpiredData);
 router.get('/access-accounts', listAccessAccounts);
 router.post('/access-accounts', upsertAccessAccount);
+router.post('/storage/check', checkStorageBucket);
 
 export default router;

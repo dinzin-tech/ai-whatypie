@@ -175,13 +175,18 @@ export async function downloadAndStoreMedia(url, accessToken, mimeType, fileType
   const buffer = Buffer.from(response.data);
 
   const setting = await Setting.findOne().lean();
-  if (setting && setting.is_aws_s3_enabled) {
+  const hasS3Settings = Boolean(setting && setting.is_aws_s3_enabled);
+  const hasEnvBucket = Boolean(process.env.GCS_BUCKET || process.env.GOOGLE_CLOUD_BUCKET || (process.env.AWS_S3_BUCKET && process.env.AWS_ACCESS_KEY_ID));
+
+  if (hasS3Settings || hasEnvBucket) {
     try {
       const aws = new AWSStorage({
-        accessKeyId: setting.aws_s3_access_key,
-        secretAccessKey: setting.aws_s3_secret_key,
-        region: setting.aws_s3_region,
-        bucket: setting.aws_s3_bucket
+        accessKeyId: setting?.aws_access_key_id || setting?.aws_s3_access_key || process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: setting?.aws_secret_access_key || setting?.aws_s3_secret_key || process.env.AWS_SECRET_ACCESS_KEY,
+        region: setting?.aws_region || setting?.aws_s3_region || process.env.AWS_REGION,
+        bucket: setting?.aws_s3_bucket || process.env.AWS_S3_BUCKET || process.env.GCS_BUCKET || process.env.GOOGLE_CLOUD_BUCKET,
+        endpoint: process.env.AWS_S3_ENDPOINT || process.env.GCS_ENDPOINT,
+        gcsBucket: process.env.GCS_BUCKET || process.env.GOOGLE_CLOUD_BUCKET
       });
       if (aws.isConfigured()) {
         const s3Url = await aws.uploadFile({
@@ -192,7 +197,7 @@ export async function downloadAndStoreMedia(url, accessToken, mimeType, fileType
         return s3Url;
       }
     } catch (err) {
-      console.error('[WhatsAppHandler] Error uploading download to S3:', err.message);
+      console.error('[WhatsAppHandler] Error uploading download to bucket, falling back to local:', err.message);
     }
   }
 
@@ -219,13 +224,18 @@ export async function saveBufferLocally(buffer, mimeType, fileType, userId = nul
   const subfolder = `whatsapp/${safeType}`;
 
   const setting = await Setting.findOne().lean();
-  if (setting && setting.is_aws_s3_enabled) {
+  const hasS3Settings = Boolean(setting && setting.is_aws_s3_enabled);
+  const hasEnvBucket = Boolean(process.env.GCS_BUCKET || process.env.GOOGLE_CLOUD_BUCKET || (process.env.AWS_S3_BUCKET && process.env.AWS_ACCESS_KEY_ID));
+
+  if (hasS3Settings || hasEnvBucket) {
     try {
       const aws = new AWSStorage({
-        accessKeyId: setting.aws_s3_access_key,
-        secretAccessKey: setting.aws_s3_secret_key,
-        region: setting.aws_s3_region,
-        bucket: setting.aws_s3_bucket
+        accessKeyId: setting?.aws_access_key_id || setting?.aws_s3_access_key || process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: setting?.aws_secret_access_key || setting?.aws_s3_secret_key || process.env.AWS_SECRET_ACCESS_KEY,
+        region: setting?.aws_region || setting?.aws_s3_region || process.env.AWS_REGION,
+        bucket: setting?.aws_s3_bucket || process.env.AWS_S3_BUCKET || process.env.GCS_BUCKET || process.env.GOOGLE_CLOUD_BUCKET,
+        endpoint: process.env.AWS_S3_ENDPOINT || process.env.GCS_ENDPOINT,
+        gcsBucket: process.env.GCS_BUCKET || process.env.GOOGLE_CLOUD_BUCKET
       });
       if (aws.isConfigured()) {
         const s3Url = await aws.uploadFile({
@@ -236,7 +246,7 @@ export async function saveBufferLocally(buffer, mimeType, fileType, userId = nul
         return s3Url;
       }
     } catch (err) {
-      console.error('[WhatsAppHandler] Error uploading buffer to S3:', err.message);
+      console.error('[WhatsAppHandler] Error uploading buffer to bucket, falling back to local:', err.message);
     }
   }
 

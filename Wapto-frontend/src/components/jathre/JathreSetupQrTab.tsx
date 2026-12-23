@@ -2,9 +2,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, KeyRound, Printer, QrCode, RefreshCw, ShieldAlert, Trash2, UserPlus } from "lucide-react";
+import { Activity, HardDrive, KeyRound, Printer, QrCode, RefreshCw, ShieldAlert, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import {
+  useCheckJathreStorageBucketMutation,
   useGetJathreAccessAccountsQuery,
   useGetJathreConfigQuery,
   useGetJathreQrOnboardingQuery,
@@ -22,6 +23,8 @@ export default function JathreSetupQrTab() {
   const [runHealthCheck, { isLoading: checking }] = useRunJathreHealthCheckMutation();
   const [purgeExpired, { isLoading: purging }] = usePurgeJathreExpiredMutation();
   const [upsertAccess, { isLoading: savingAccess }] = useUpsertJathreAccessAccountMutation();
+  const [checkStorage, { isLoading: checkingStorage }] = useCheckJathreStorageBucketMutation();
+  const [storageStatus, setStorageStatus] = useState<any>(null);
 
   const cfg = configRes?.data?.config;
   const health = configRes?.data?.health;
@@ -107,6 +110,20 @@ export default function JathreSetupQrTab() {
     }
   };
 
+  const handleCheckStorage = async () => {
+    try {
+      const res = await checkStorage().unwrap();
+      setStorageStatus(res?.data);
+      if (res?.data?.configured && res?.data?.ok) {
+        toast.success(res.data.message);
+      } else {
+        toast.info(res?.data?.message || "Using local /uploads storage");
+      }
+    } catch (err: any) {
+      toast.error(err?.data?.message || "Storage bucket check failed");
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Configuration Form */}
@@ -118,14 +135,24 @@ export default function JathreSetupQrTab() {
               Temporary 2-day community initiative setup. Do not hardcode a phone number; bind your WABA number below.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleHealthCheck}
-            disabled={checking}
-            className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 flex items-center gap-1.5"
-          >
-            <Activity size={14} /> {checking ? "Checking..." : "Test WhatsApp Health"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCheckStorage}
+              disabled={checkingStorage}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-white text-emerald-900 hover:bg-emerald-50 flex items-center gap-1.5"
+            >
+              <HardDrive size={14} /> {checkingStorage ? "Checking Bucket..." : "Check Storage Bucket"}
+            </button>
+            <button
+              type="button"
+              onClick={handleHealthCheck}
+              disabled={checking}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 flex items-center gap-1.5"
+            >
+              <Activity size={14} /> {checking ? "Checking..." : "Test WhatsApp Health"}
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
@@ -213,6 +240,11 @@ export default function JathreSetupQrTab() {
             <strong>Health Status ({health.status}):</strong> {health.message}
           </div>
         )}
+        {storageStatus && (
+          <div className={`p-3 rounded-lg border text-xs ${storageStatus.ok || !storageStatus.configured ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-red-50 border-red-200 text-red-900"}`}>
+            <strong>Storage Bucket ({storageStatus.mode}):</strong> {storageStatus.message}
+          </div>
+        )}
       </form>
 
       {/* Department & Admin Access Provisioning */}
@@ -233,6 +265,7 @@ export default function JathreSetupQrTab() {
             onChange={(e) => setAccessForm((f) => ({ ...f, desk: e.target.value }))}
             className="px-3 py-2 border border-emerald-200 rounded-lg bg-white font-semibold"
           >
+            <option value="VOLUNTEER">Volunteer (Jathre + Chat Only)</option>
             <option value="POLICE">Police Desk</option>
             <option value="BBMP">Nagarasabha / BBMP</option>
             <option value="ADMIN">Jathre Admin</option>
