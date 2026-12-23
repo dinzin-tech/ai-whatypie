@@ -1,0 +1,802 @@
+import assert from 'node:assert';
+import test from 'node:test';
+
+process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '12345678901234567890123456789012';
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'jathre_test_jwt_secret';
+
+const {
+  Contact,
+  Message,
+  WhatsappPhoneNumber,
+  User,
+  WabaConfiguration,
+  ChatAssignment,
+  ChatNote,
+  Tag,
+  ContactTag,
+  WorkingHours,
+  MessageBot,
+  AutomationFlow,
+  JathreIncident,
+  JathreIncidentLog,
+  JathreVolunteer,
+  JathreLocation,
+  JathreBotSession,
+  JathreConfig,
+  JathreCounter,
+  CustomField
+} = await import('../models/index.js');
+
+const { default: jathreBotService } = await import('../services/jathre-bot.service.js');
+const { default: jathreTicketService } = await import('../services/jathre-ticket.service.js');
+const { default: jathreConfigService } = await import('../services/jathre-config.service.js');
+const { default: unifiedWhatsAppService } = await import('../services/whatsapp/unified-whatsapp.service.js');
+const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
+const { getIncidentDetail } = await import('../controllers/jathre.controller.js');
+const { buildJathreSahayakaFlow, resolveJathrePhone } = await import('../scripts/seed-jathre-flow.js');
+const { default: automationEngine } = await import('../utils/automation-engine.js');
+const { default: automationCache } = await import('../utils/automation-cache.js');
+const { AutomationExecution } = await import('../models/index.js');
+const { MISSING_PERSON_MANDATORY_NOTICE, AI_UNAVAILABLE_MESSAGE } = await import('../services/jathre-i18n.service.js');
+
+function stubMethod(target, key, impl) {
+  const original = target[key];
+  target[key] = impl;
+  return () => {
+    target[key] = original;
+  };
+}
+
+function makeQueryMock(result) {
+  const query = {
+    select() { return query; },
+    populate() { return query; },
+    sort() { return query; },
+    skip() { return query; },
+    limit() { return query; },
+    lean() { return Promise.resolve(result); },
+    then(resolve, reject) { return Promise.resolve(result).then(resolve, reject); }
+  };
+  return query;
+}
+
+function makeInMemoryHarness() {
+  const state = {
+    sessions: new Map(),
+    contacts: new Map(),
+    incidents: [],
+    logs: [],
+    volunteers: [],
+    locations: [],
+    chatNotes: [],
+    chatAssignments: [],
+    messagesSent: [],
+    counterSeq: 0,
+    configs: new Map()
+  };
+
+  const userId = '507f1f77bcf86cd799439801';
+  const phoneMongoId = '507f1f77bcf86cd799439802';
+  const phoneDoc = {
+    _id: phoneMongoId,
+    user_id: userId,
+    phone_number_id: 'pn_jathre_1',
+    display_phone_number: '919999999999',
+    verified_name: 'Jathre Sahayaka Helpdesk',
+    is_active: true,
+    waba_id: {
+      _id: '507f1f77bcf86cd799439803',
+      access_token: 'tok_jathre_test',
+      provider: 'business_api',
+      is_active: true,
+      webhook_subscription_status: 'subscribed'
+    }
+  };
+
+  const restores = [];
+
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findById', () => makeQueryMock(phoneDoc)));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findOne', () => makeQueryMock(phoneDoc)));
+
+  restores.push(stubMethod(CustomField, 'findOneAndUpdate', async () => ({ name: 'language' })));
+
+  restores.push(stubMethod(JathreConfig, 'findOne', (q) => {
+    const cfg = state.configs.get(String(q?.user_id || userId)) || {
+      _id: 'cfg_1',
+      user_id: userId,
+      whatsapp_phone_number_id: phoneMongoId,
+      configured_whatsapp_number: '919999999999',
+      connection_tested: false,
+      retention_days: 7,
+      ai_enabled: false,
+      save: async function () {
+        state.configs.set(String(this.user_id), this);
+        return this;
+      }
+    };
+    return makeQueryMock(cfg);
+  }));
+  restores.push(stubMethod(JathreConfig, 'create', async (doc) => {
+    const cfg = {
+      _id: 'cfg_1',
+      ...doc,
+      save: async function () {
+        state.configs.set(String(this.user_id), this);
+        return this;
+      }
+    };
+    state.configs.set(String(doc.user_id), cfg);
+    return cfg;
+  }));
+
+  restores.push(stubMethod(JathreCounter, 'findOneAndUpdate', async () => {
+    state.counterSeq += 1;
+    return { _id: 'JSH-20261223', seq: state.counterSeq };
+  }));
+
+  const makeContactObj = (phone, id) => {
+    const obj = {
+      _id: id,
+      phone_number: phone,
+      name: phone,
+      custom_fields: new Map(),
+      metadata: {},
+      markModified() {},
+      save: async function () {
+        state.contacts.set(String(this._id), this);
+        return this;
+      }
+    };
+    state.contacts.set(String(id), obj);
+    return obj;
+  };
+
+  restores.push(stubMethod(Contact, 'findById', (id) => makeQueryMock(state.contacts.get(String(id)) || null)));
+
+  restores.push(stubMethod(JathreBotSession, 'findOne', (q) => {
+    const doc = state.sessions.get(q.session_key) || null;
+    return makeQueryMock(doc);
+  }));
+  restores.push(stubMethod(JathreBotSession, 'create', async (doc) => {
+    const obj = {
+      ...doc,
+      save: async function () {
+        state.sessions.set(this.session_key, this);
+        return this;
+      }
+    };
+    state.sessions.set(doc.session_key, obj);
+    return obj;
+  }));
+
+  restores.push(stubMethod(JathreVolunteer, 'findOne', (q) => {
+    const matches = state.volunteers
+      .filter((v) =>
+        String(v.user_id) === String(q.user_id) &&
+        (!q.team || v.team === q.team) &&
+        (q.active === undefined || v.active === q.active) &&
+        (!q.availability || v.availability === q.availability) &&
+        !v.deleted_at
+      )
+      .sort((a, b) => (a.assigned_ticket_count || 0) - (b.assigned_ticket_count || 0));
+    return makeQueryMock(matches[0] || null);
+  }));
+  restores.push(stubMethod(JathreVolunteer, 'find', (q) => {
+    const teams = q.team?.$in || (q.team ? [q.team] : null);
+    const matches = state.volunteers.filter((v) =>
+      String(v.user_id) === String(q.user_id) &&
+      (!teams || teams.includes(v.team)) &&
+      (q.active === undefined || v.active === q.active) &&
+      !v.deleted_at
+    );
+    return makeQueryMock(matches);
+  }));
+  restores.push(stubMethod(JathreVolunteer, 'updateOne', async (q, update) => {
+    const v = state.volunteers.find((item) => String(item._id) === String(q._id));
+    if (v && update?.$inc?.assigned_ticket_count) {
+      v.assigned_ticket_count = (v.assigned_ticket_count || 0) + update.$inc.assigned_ticket_count;
+    }
+    if (v && update?.$set?.last_assigned_at) {
+      v.last_assigned_at = update.$set.last_assigned_at;
+    }
+    return { modifiedCount: v ? 1 : 0 };
+  }));
+
+  restores.push(stubMethod(JathreIncident, 'findOne', (q) => {
+    const match = state.incidents.find((inc) => {
+      if (q.ticket_id && inc.ticket_id !== q.ticket_id) return false;
+      if (q._id && String(inc._id) !== String(q._id)) return false;
+      if (q.duplicate_hash && inc.duplicate_hash !== q.duplicate_hash) return false;
+      if (q.user_id && String(inc.user_id) !== String(q.user_id)) return false;
+      return !inc.deleted_at;
+    });
+    return makeQueryMock(match || null);
+  }));
+  restores.push(stubMethod(JathreIncident, 'create', async (doc) => {
+    const created = {
+      _id: `inc_${state.incidents.length + 1}`,
+      created_at: new Date(),
+      updated_at: new Date(),
+      internal_notes: [],
+      ...doc,
+      save: async function () {
+        this.updated_at = new Date();
+        return this;
+      }
+    };
+    state.incidents.push(created);
+    return created;
+  }));
+
+  restores.push(stubMethod(JathreIncidentLog, 'create', async (doc) => {
+    const log = { _id: `log_${state.logs.length + 1}`, ...doc };
+    state.logs.push(log);
+    return log;
+  }));
+  restores.push(stubMethod(JathreIncidentLog, 'find', (q) => {
+    const rows = state.logs.filter((l) => String(l.incident_id) === String(q.incident_id));
+    return makeQueryMock(rows);
+  }));
+
+  restores.push(stubMethod(JathreLocation, 'find', (q) => {
+    const rows = state.locations.filter((loc) =>
+      String(loc.user_id) === String(q.user_id) &&
+      (!q.category || loc.category === q.category) &&
+      (q.verified === undefined || loc.verified === q.verified) &&
+      !loc.deleted_at
+    );
+    return makeQueryMock(rows);
+  }));
+
+  restores.push(stubMethod(ChatNote, 'create', async (doc) => {
+    state.chatNotes.push(doc);
+    return doc;
+  }));
+  restores.push(stubMethod(Tag, 'findOne', async () => ({ _id: 'tag_1', label: 'JATHRE' })));
+  restores.push(stubMethod(ContactTag, 'findOneAndUpdate', async () => ({})));
+  restores.push(stubMethod(ChatAssignment, 'findOneAndUpdate', async (q, u) => {
+    state.chatAssignments.push({ q, u });
+    return {};
+  }));
+  restores.push(stubMethod(Contact, 'updateOne', async () => ({})));
+
+  restores.push(stubMethod(unifiedWhatsAppService, 'sendMessage', async (_u, params) => {
+    state.messagesSent.push(params);
+    return { success: true, messageId: `out_${state.messagesSent.length}` };
+  }));
+
+  const sendVisitorTurn = async ({ phone, contactId, message = '', interactiveId = null, messagePayload = null }) => {
+    const contact = state.contacts.get(String(contactId)) || makeContactObj(phone, contactId);
+    return jathreBotService.handleTurn({
+      event_type: 'message_received',
+      message,
+      interactive_id: interactiveId,
+      messagePayload,
+      senderNumber: phone,
+      recipientNumber: phoneDoc.display_phone_number,
+      userId,
+      contactId: contact._id,
+      contact,
+      whatsappPhoneNumberId: phoneMongoId
+    });
+  };
+
+  const cleanup = () => {
+    jathreBotService.clearCaches();
+    restores.reverse().forEach((fn) => fn());
+  };
+
+  return { state, userId, phoneMongoId, phoneDoc, makeContactObj, sendVisitorTurn, cleanup };
+}
+
+test('Cases 1-7: HI entry, Kannada & English language persistence, Garbage & Water reports with photo and GPS location', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  h.state.volunteers.push({
+    _id: 'vol_san_1',
+    volunteer_id: 'VOL-004',
+    user_id: h.userId,
+    name: 'Anitha R',
+    phone: '919900000004',
+    team: 'Sanitation Team',
+    role: 'Team Lead',
+    availability: 'available',
+    active: true,
+    assigned_ticket_count: 0
+  });
+
+  // Case 1: Visitor sends HI
+  const r1 = await h.sendVisitorTurn({ phone: '919800000001', contactId: 'c_1', message: 'HI' });
+  assert.strictEqual(r1.action, 'welcome_language_prompt');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('Welcome to Nelamangala Kadlekai Jathre'));
+
+  // Case 2: Visitor selects Kannada (1) and it is stored in contact.custom_fields['language']
+  const r2 = await h.sendVisitorTurn({ phone: '919800000001', contactId: 'c_1', message: '1' });
+  assert.strictEqual(r2.action, 'language_selected');
+  assert.strictEqual(r2.language, 'kn');
+  assert.strictEqual(h.state.contacts.get('c_1').custom_fields.get('language'), 'Kannada');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('ನಿಮಗೆ ಯಾವ ಸಹಾಯ ಬೇಕಾಗಿದೆ?'));
+
+  // Case 3: Another visitor sends HI and selects English (2)
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: 'HI' });
+  const r3 = await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '2' });
+  assert.strictEqual(r3.language, 'en');
+  assert.strictEqual(h.state.contacts.get('c_2').custom_fields.get('language'), 'English');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('How can we help you today?'));
+
+  // Subsequent conversation remembers language automatically
+  const rRemember = await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: 'HELLO' });
+  assert.strictEqual(rRemember.action, 'main_menu');
+
+  // Case 4, 6, 7: Visitor reports Garbage + GPS Location + Photo upload
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '1' }); // Report a Problem
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '1' }); // Garbage / Cleanliness
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: 'Overflowing bin near food stalls' });
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: 'Food Stall Lane 2' });
+  // Case 7: Share GPS location
+  await h.sendVisitorTurn({
+    phone: '919800000002',
+    contactId: 'c_2',
+    messagePayload: { messageContext: { type: 'location', location: { latitude: 13.1012, longitude: 77.3915 } } }
+  });
+  // Case 6: Upload photograph
+  await h.sendVisitorTurn({
+    phone: '919800000002',
+    contactId: 'c_2',
+    messagePayload: { file_url: '/uploads/whatsapp/image/garbage.jpg' }
+  });
+  // Immediate danger -> No
+  const rGarbage = await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '2' });
+  assert.strictEqual(rGarbage.action, 'prob_created');
+  const garbageTicket = h.state.incidents.find((i) => i.ticket_id === rGarbage.ticket_id);
+  assert.ok(garbageTicket);
+  assert.match(garbageTicket.ticket_id, /^JSH-\d{8}-\d{4}$/);
+  assert.strictEqual(garbageTicket.category, 'SANITATION');
+  assert.strictEqual(garbageTicket.assigned_team, 'Sanitation Team');
+  assert.strictEqual(garbageTicket.latitude, 13.1012);
+  assert.strictEqual(garbageTicket.longitude, 77.3915);
+  assert.strictEqual(garbageTicket.photo_url, '/uploads/whatsapp/image/garbage.jpg');
+  assert.strictEqual(garbageTicket.status, 'ASSIGNED');
+
+  // Case 5: Visitor reports Drinking Water shortage
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '1' });
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '2' }); // Drinking Water
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: 'Water tanker empty' });
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: 'North Gate' });
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', interactiveId: 'js:prob:skip_gps' });
+  await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', interactiveId: 'js:prob:skip_photo' });
+  const rWater = await h.sendVisitorTurn({ phone: '919800000002', contactId: 'c_2', message: '2' });
+  const waterTicket = h.state.incidents.find((i) => i.ticket_id === rWater.ticket_id);
+  assert.strictEqual(waterTicket.category, 'DRINKING_WATER');
+  assert.strictEqual(waterTicket.assigned_team, 'Sanitation Team');
+});
+
+test('Cases 8 & 9: Lost & Found belongings workflows', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  h.state.volunteers.push({
+    _id: 'vol_lf_1',
+    volunteer_id: 'VOL-005',
+    user_id: h.userId,
+    name: 'Prakash B',
+    phone: '919900000005',
+    team: 'Lost & Found Team',
+    availability: 'available',
+    active: true,
+    assigned_ticket_count: 0
+  });
+
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '2' });
+
+  // Case 8: Lost belongings
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '1' }); // Lost
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Leather Backpack' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Bag' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Black' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Has water bottle in side pocket' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Near Temple Steps' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '2:30 PM' });
+  const rLost = await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', interactiveId: 'js:lf:skip_contact' });
+  assert.strictEqual(rLost.action, 'lf_created');
+  const lostTicket = h.state.incidents.find((i) => i.ticket_id === rLost.ticket_id);
+  assert.strictEqual(lostTicket.category, 'LOST_ITEM');
+  assert.strictEqual(lostTicket.assigned_team, 'Lost & Found Team');
+
+  // Case 9: Found belongings
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '2' }); // Found
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Silver Keychain' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Set of 3 house keys' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Parking Area B' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', interactiveId: 'js:lf:skip_photo' });
+  await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: '1' }); // Handed over: Yes
+  const rFound = await h.sendVisitorTurn({ phone: '919800000003', contactId: 'c_3', message: 'Helpdesk Booth 1' });
+  const foundTicket = h.state.incidents.find((i) => i.ticket_id === rFound.ticket_id);
+  assert.strictEqual(foundTicket.category, 'FOUND_ITEM');
+  assert.strictEqual(foundTicket.metadata.handed_over, true);
+  assert.strictEqual(foundTicket.metadata.handover_location, 'Helpdesk Booth 1');
+});
+
+test('Cases 10 & 18: Missing child CRITICAL priority, immediate escalation, 112 notice, and audit trail', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  h.state.volunteers.push(
+    { _id: 'v_ops', volunteer_id: 'VOL-001', user_id: h.userId, name: 'Ops Mgr', phone: '919900000001', team: 'Operations Manager', availability: 'available', active: true },
+    { _id: 'v_emg', volunteer_id: 'VOL-002', user_id: h.userId, name: 'Emerg Liaison', phone: '919900000002', team: 'Emergency Response Liaison', availability: 'available', active: true }
+  );
+
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: '2' }); // English
+
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: '3' }); // Missing Person / Child
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: 'Aarav' });
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: '6 years' });
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: 'Blue T-shirt and shorts' });
+  await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: 'Near Toy Stalls' });
+  const rMp = await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: '919800000004' });
+
+  assert.strictEqual(rMp.action, 'mp_escalated');
+  const mpTicket = h.state.incidents.find((i) => i.ticket_id === rMp.ticket_id);
+  assert.strictEqual(mpTicket.priority, 'CRITICAL');
+  assert.strictEqual(mpTicket.status, 'ESCALATED');
+  assert.strictEqual(mpTicket.is_restricted, true);
+  assert.strictEqual(mpTicket.assigned_team, 'Emergency Response Liaison');
+
+  const lastBotMsg = h.state.messagesSent.at(-1).messageText;
+  assert.ok(lastBotMsg.includes(MISSING_PERSON_MANDATORY_NOTICE));
+  assert.ok(lastBotMsg.includes('112'));
+
+  // Verify responder notification & audit trail logged
+  const notifLog = h.state.logs.find((l) => l.ticket_id === mpTicket.ticket_id && l.action === 'RESPONDER_NOTIFICATION');
+  assert.ok(notifLog);
+  assert.ok(notifLog.metadata.notified_teams.includes('Operations Manager'));
+  assert.ok(notifLog.metadata.notified_teams.includes('Emergency Response Liaison'));
+
+  // AI/Bot must stay paused during critical human handover
+  const msgCountBefore = h.state.messagesSent.length;
+  const rAfter = await h.sendVisitorTurn({ phone: '919800000004', contactId: 'c_4', message: 'Any update?' });
+  assert.strictEqual(rAfter.action, 'human_handover_paused');
+  assert.strictEqual(h.state.messagesSent.length, msgCountBefore);
+});
+
+test('Case 11: Medical assistance emergency escalation + 112 notice', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  h.state.volunteers.push({
+    _id: 'v_med',
+    volunteer_id: 'VOL-003',
+    user_id: h.userId,
+    name: 'Mahesh S',
+    phone: '919900000003',
+    team: 'Medical Liaison',
+    availability: 'available',
+    active: true
+  });
+
+  await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: '5' }); // Medical
+  await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: 'Person fainted' });
+  await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: 'East Exit' });
+  await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: 'Opposite Bus Stand' });
+  const rMed = await h.sendVisitorTurn({ phone: '919800000005', contactId: 'c_5', message: '1' }); // Emergency Yes
+
+  assert.strictEqual(rMed.action, 'med_escalated');
+  const ticket = h.state.incidents.find((i) => i.ticket_id === rMed.ticket_id);
+  assert.strictEqual(ticket.category, 'MEDICAL');
+  assert.strictEqual(ticket.priority, 'CRITICAL');
+  assert.strictEqual(ticket.status, 'ESCALATED');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('112'));
+});
+
+test('Case 12: Parking information (verified only vs unverified handover)', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: '2' });
+
+  // Unverified parking only -> must NOT show unverified parking; transfers to General Support Team
+  h.state.locations.push({
+    _id: 'loc_unver',
+    user_id: h.userId,
+    name: 'Unverified Lot',
+    category: 'parking',
+    verified: false
+  });
+
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: '6' });
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: '2' }); // Car
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: 'Main Road' });
+  const rUnver = await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: 'Where to park?' });
+  assert.strictEqual(rUnver.action, 'park_unverified_handover');
+
+  // Return to menu and test with verified parking
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: 'MENU' });
+  h.state.locations.push({
+    _id: 'loc_ver',
+    user_id: h.userId,
+    name: 'Town Ground Parking',
+    category: 'parking',
+    landmark: 'BH Road',
+    latitude: 13.099,
+    longitude: 77.392,
+    verified: true
+  });
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: '6' });
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: 'BH Road' });
+  const rVer = await h.sendVisitorTurn({ phone: '919800000006', contactId: 'c_6', message: 'Car parking' });
+  assert.strictEqual(rVer.action, 'park_displayed');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('Town Ground Parking'));
+  assert.ok(!h.state.messagesSent.at(-1).messageText.includes('Unverified Lot'));
+});
+
+test('Cases 13 & 14: Ticket status check (own ticket, other visitor ticket isolation, invalid ticket ID)', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  h.state.incidents.push({
+    _id: 'inc_own',
+    ticket_id: 'JSH-20261223-0042',
+    user_id: h.userId,
+    whatsapp_number: '919800000007',
+    category: 'SANITATION',
+    status: 'IN_PROGRESS',
+    public_resolution_message: 'Cleaning crew dispatched',
+    created_at: new Date(),
+    updated_at: new Date()
+  });
+
+  await h.sendVisitorTurn({ phone: '919800000007', contactId: 'c_7', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000007', contactId: 'c_7', message: '2' });
+
+  // Case 14: Invalid ticket ID
+  await h.sendVisitorTurn({ phone: '919800000007', contactId: 'c_7', message: '8' });
+  const rInvalid = await h.sendVisitorTurn({ phone: '919800000007', contactId: 'c_7', message: 'INVALID-123' });
+  assert.strictEqual(rInvalid.action, 'status_invalid_format');
+
+  // Case 13a: Owner checks valid ticket
+  const rValid = await h.sendVisitorTurn({ phone: '919800000007', contactId: 'c_7', message: 'JSH-20261223-0042' });
+  assert.strictEqual(rValid.action, 'status_displayed');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes('Cleaning crew dispatched'));
+
+  // Case 13b: Different visitor tries to check c_7's ticket — must NOT reveal details!
+  await h.sendVisitorTurn({ phone: '919800000099', contactId: 'c_99', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000099', contactId: 'c_99', message: '2' });
+  await h.sendVisitorTurn({ phone: '919800000099', contactId: 'c_99', message: '8' });
+  const rOther = await h.sendVisitorTurn({ phone: '919800000099', contactId: 'c_99', message: 'JSH-20261223-0042' });
+  assert.strictEqual(rOther.action, 'status_not_found_or_unauthorized');
+  assert.ok(!h.state.messagesSent.at(-1).messageText.includes('Cleaning crew dispatched'));
+});
+
+test('Cases 15 & 16: Human volunteer handover, AI restriction, and No Volunteer Available escalation', async (t) => {
+  const h = makeInMemoryHarness();
+  t.after(h.cleanup);
+
+  // Add only an unavailable volunteer for Sanitation Team -> Case 16
+  h.state.volunteers.push({
+    _id: 'vol_busy',
+    volunteer_id: 'VOL-010',
+    user_id: h.userId,
+    name: 'Busy Volunteer',
+    phone: '919900000010',
+    team: 'Sanitation Team',
+    availability: 'busy',
+    active: true
+  });
+
+  const ticketRes = await jathreTicketService.createIncident({
+    userId: h.userId,
+    whatsappNumber: '919800000008',
+    category: 'SANITATION',
+    description: 'Bin full'
+  });
+  assert.strictEqual(ticketRes.assignedVolunteer, null);
+  assert.strictEqual(ticketRes.opsAlertRequired, true);
+  assert.ok(h.state.logs.some((l) => l.action === 'RESPONDER_NOTIFICATION' && l.metadata.notified_teams.includes('Operations Manager')));
+
+  // Case 15: Visitor types HUMAN -> handover + ChatNote + paused AI
+  await h.sendVisitorTurn({ phone: '919800000008', contactId: 'c_8', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000008', contactId: 'c_8', message: '2' });
+  const rHuman = await h.sendVisitorTurn({ phone: '919800000008', contactId: 'c_8', message: 'HUMAN' });
+  assert.strictEqual(rHuman.action, 'human_handover');
+  assert.ok(h.state.chatNotes.some((n) => n.note.includes('Jathre Sahayaka Human Handover')));
+
+  // Unverified AI query on fresh visitor returns exact unavailable message
+  await h.sendVisitorTurn({ phone: '919800000011', contactId: 'c_11', message: 'HI' });
+  await h.sendVisitorTurn({ phone: '919800000011', contactId: 'c_11', message: '2' });
+  const rUnknown = await h.sendVisitorTurn({ phone: '919800000011', contactId: 'c_11', message: 'What is the secret VIP pass?' });
+  assert.strictEqual(rUnknown.action, 'unverified_fallback');
+  assert.ok(h.state.messagesSent.at(-1).messageText.includes(AI_UNAVAILABLE_MESSAGE));
+});
+
+test('Case 17: Duplicate webhook is received and safely ignored via wa_message_id idempotency', async (t) => {
+  const restores = [];
+  t.after(() => restores.reverse().forEach((fn) => fn()));
+
+  let createCount = 0;
+  const fakePhone = {
+    _id: '507f1f77bcf86cd799439011',
+    user_id: '507f1f77bcf86cd799439012',
+    phone_number_id: 'pn_dup_1',
+    display_phone_number: '919999999999',
+    waba_id: { _id: 'w_1', access_token: 'tok' }
+  };
+
+  let storedMsg = null;
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findOne', () => makeQueryMock(fakePhone)));
+  restores.push(stubMethod(Message, 'findOne', () => makeQueryMock(storedMsg)));
+  restores.push(stubMethod(Message, 'create', async (doc) => {
+    createCount += 1;
+    storedMsg = { _id: 'm_1', ...doc };
+    return storedMsg;
+  }));
+  restores.push(stubMethod(Contact, 'findOne', () => makeQueryMock({ _id: 'c_dup', phone_number: '919811111111', metadata: {} })));
+  restores.push(stubMethod(Contact, 'updateOne', async () => ({})));
+  restores.push(stubMethod(User, 'findById', () => makeQueryMock(null)));
+  restores.push(stubMethod(WabaConfiguration, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(ChatAssignment, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(WorkingHours, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(MessageBot, 'find', () => makeQueryMock([])));
+  restores.push(stubMethod(AutomationFlow, 'find', () => makeQueryMock([])));
+
+  const webhookReq = {
+    body: {
+      entry: [{
+        changes: [{
+          value: {
+            metadata: { phone_number_id: 'pn_dup_1' },
+            messages: [{
+              id: 'wamid.duplicate_test_001',
+              from: '919811111111',
+              timestamp: '1766475000',
+              type: 'text',
+              text: { body: 'HI' }
+            }]
+          }
+        }]
+      }]
+    }
+  };
+
+  await handleIncomingMessage(webhookReq, null, null, null, { deferDownstream: false });
+  await handleIncomingMessage(webhookReq, null, null, null, { deferDownstream: false });
+
+  assert.strictEqual(createCount, 1);
+});
+
+test('Case 19: Unauthorized agent attempts to access restricted MISSING_PERSON ticket -> 403 + audit log', async (t) => {
+  const restores = [];
+  t.after(() => restores.reverse().forEach((fn) => fn()));
+
+  const logs = [];
+  const restrictedIncident = {
+    _id: '507f1f77bcf86cd799439901',
+    ticket_id: 'JSH-20261223-0009',
+    user_id: '507f1f77bcf86cd799439801',
+    category: 'MISSING_PERSON',
+    priority: 'CRITICAL',
+    status: 'ESCALATED',
+    is_restricted: true,
+    assigned_user_id: '507f1f77bcf86cd799439888'
+  };
+
+  restores.push(stubMethod(JathreIncident, 'findOne', () => makeQueryMock(restrictedIncident)));
+  restores.push(stubMethod(JathreIncidentLog, 'create', async (doc) => {
+    logs.push(doc);
+    return doc;
+  }));
+
+  let responseStatus = 200;
+  let responseBody = null;
+  const req = {
+    params: { id: '507f1f77bcf86cd799439901' },
+    user: { id: '507f1f77bcf86cd799439777', owner_id: '507f1f77bcf86cd799439801', role: 'agent', name: 'Regular Volunteer' }
+  };
+  const res = {
+    status(code) {
+      responseStatus = code;
+      return this;
+    },
+    json(body) {
+      responseBody = body;
+      return this;
+    }
+  };
+
+  await getIncidentDetail(req, res);
+  assert.strictEqual(responseStatus, 403);
+  assert.strictEqual(responseBody.success, false);
+  assert.ok(logs.some((l) => l.action === 'UNAUTHORIZED_ACCESS_DENIED'));
+});
+
+test('Case 20: WhatsApp connection becomes unavailable -> health check reports unavailable & QR generation blocked', async (t) => {
+  const restores = [];
+  t.after(() => restores.reverse().forEach((fn) => fn()));
+
+  const cfgDoc = {
+    user_id: '507f1f77bcf86cd799439801',
+    whatsapp_phone_number_id: '507f1f77bcf86cd799439802',
+    configured_whatsapp_number: '919999999999',
+    connection_tested: true,
+    save: async () => cfgDoc
+  };
+
+  restores.push(stubMethod(JathreConfig, 'findOne', async () => cfgDoc));
+  restores.push(stubMethod(CustomField, 'findOneAndUpdate', async () => ({})));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findOne', () => makeQueryMock({
+    _id: '507f1f77bcf86cd799439802',
+    display_phone_number: '919999999999',
+    is_active: false, // connection went down
+    waba_id: { is_active: false, access_token: null }
+  })));
+  restores.push(stubMethod(WhatsappPhoneNumber, 'findById', () => makeQueryMock({
+    _id: '507f1f77bcf86cd799439802',
+    display_phone_number: '919999999999'
+  })));
+
+  const health = await jathreConfigService.checkWhatsAppHealth('507f1f77bcf86cd799439801', { probeGraph: false });
+  assert.strictEqual(health.status, 'unavailable');
+  assert.strictEqual(health.connected, false);
+  assert.strictEqual(health.canGenerateQr, false);
+
+  const qr = await jathreConfigService.generateVisitorQrPayload('507f1f77bcf86cd799439801');
+  assert.strictEqual(qr.ready, false);
+  assert.strictEqual(qr.qrDataUrl, null);
+});
+
+test('Flow builder seed structure & target number +917411001943 (772106959316644) routing', async (t) => {
+  const restores = [];
+  t.after(() => restores.reverse().forEach((fn) => fn()));
+
+  const targetPhone = {
+    _id: '507f1f77bcf86cd799439802',
+    user_id: '507f1f77bcf86cd799439801',
+    phone_number_id: '772106959316644',
+    display_phone_number: '+917411001943'
+  };
+  const otherPhone = {
+    _id: '507f1f77bcf86cd799439999',
+    user_id: '507f1f77bcf86cd799439801',
+    phone_number_id: '111111111111111',
+    display_phone_number: '+919000000000'
+  };
+
+  assert.strictEqual(resolveJathrePhone([otherPhone, targetPhone]).length, 1);
+  assert.strictEqual(resolveJathrePhone([otherPhone, targetPhone])[0].phone_number_id, '772106959316644');
+
+  const flow = buildJathreSahayakaFlow(targetPhone);
+  assert.strictEqual(flow.is_active, true);
+  assert.ok(flow.nodes.some((n) => n.parameters?.custom_logic === 'jathre_bot_turn'));
+
+  // Verify direct webhook event for 772106959316644 / +917411001943 routes straight to jathreBotService even without seeded flow
+  let routedEvent = null;
+  restores.push(stubMethod(Contact, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(automationCache, 'getUserActiveFlows', async () => []));
+  restores.push(stubMethod(AutomationExecution, 'findOne', () => makeQueryMock(null)));
+  restores.push(stubMethod(jathreBotService, 'handleTurn', async (payload) => {
+    routedEvent = payload;
+    return { handled: true };
+  }));
+
+  const eventData = {
+    message: 'HI',
+    senderNumber: '919800000055',
+    recipientNumber: '+917411001943',
+    messageType: 'text',
+    userId: '507f1f77bcf86cd799439801',
+    whatsappPhoneNumberId: '507f1f77bcf86cd799439802',
+    phoneNumberId: '772106959316644'
+  };
+  await automationEngine.handleMessageReceived(eventData);
+  assert.ok(routedEvent);
+  assert.strictEqual(routedEvent.recipientNumber, '+917411001943');
+  assert.strictEqual(eventData._handledByConcierge, true);
+});

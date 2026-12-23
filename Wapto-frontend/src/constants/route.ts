@@ -69,6 +69,7 @@ export const ROUTES = {
   QuickReplies: "/quick_replies",
   FacebookAccount: "/click_whatsapp_ads",
   PipelineBoard:"/pipeline_board",
+  JathreSahayaka: "/jathre_sahayaka",
 };
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL;

@@ -8,6 +8,7 @@ import appointmentService from '../services/appointment.service.js';
 import fivestarMenuService from '../services/fivestar-menu.service.js';
 import fivestarBotService from '../services/fivestar-bot.service.js';
 import abhayaBotService from '../services/abhayavastra-bot.service.js';
+import jathreBotService from '../services/jathre-bot.service.js';
 import automationCache from './automation-cache.js';
 import { callAIModel } from './ai-utils.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -16,6 +17,9 @@ import { normalizeStoredPhone } from './phone-normalization.js';
 
 const FIVE_STAR_FLOW_NAME_CONST = 'Five Star WhatsApp Order Booking (No-AI)';
 const ABHAYA_VASTRA_FLOW_NAME_CONST = 'Abhaya Vastra WhatsApp Order Booking (No-AI)';
+const JATHRE_FLOW_NAME_CONST = 'Jathre Sahayaka – Visitor Assistance (Bilingual)';
+const JATHRE_DEFAULT_PHONE_NUMBER_ID = process.env.JATHRE_PHONE_NUMBER_ID || '772106959316644';
+const JATHRE_DEFAULT_PHONE_SUFFIX = String(process.env.JATHRE_PHONE_NUMBER || '917411001943').replace(/\D/g, '').slice(-10);
 const PHONE_TARGET_CACHE = new Map();
 const PHONE_TARGET_TTL_MS = 60 * 1000;
 
@@ -582,6 +586,68 @@ class AutomationEngine {
             continue;
           }
 
+          const isJathreConcierge =
+            flow.name === JATHRE_FLOW_NAME_CONST ||
+            (Array.isArray(flow.nodes) &&
+              flow.nodes.some((n) => n?.parameters?.custom_logic === 'jathre_bot_turn'));
+
+          if (isJathreConcierge) {
+            const phoneOnlyTriggers = (flow.triggers || []).filter(t => t.event_type === 'message_received').map(t => ({
+              ...t,
+              conditions: Array.isArray(t.conditions)
+                ? t.conditions.filter(c => c.field === 'whatsappPhoneNumberId')
+                : t.conditions
+            }));
+            const triggerPhoneMatched = this.checkMessageTriggerConditions(
+              { ...flow, triggers: phoneOnlyTriggers },
+              message,
+              senderNumber,
+              recipientNumber,
+              messageType,
+              null,
+              eventData,
+              normalizedMessagePayload
+            );
+            const recipientDigits = String(recipientNumber || '').replace(/\D/g, '');
+            const incomingMetaPhoneId = String(eventData.phoneNumberId || '').trim();
+            const phoneMatched =
+              triggerPhoneMatched ||
+              incomingMetaPhoneId === JATHRE_DEFAULT_PHONE_NUMBER_ID ||
+              (JATHRE_DEFAULT_PHONE_SUFFIX && recipientDigits.endsWith(JATHRE_DEFAULT_PHONE_SUFFIX));
+
+            if (!phoneMatched) {
+              console.log(`Flow conditions not met for: ${flow.name}`);
+              continue;
+            }
+
+            const cleanMsgType = String(messageType || 'text').toLowerCase();
+            const isIgnorableMsgType = ['reaction', 'system', 'system_messages', 'unsupported', 'call'].includes(cleanMsgType);
+            if (!isIgnorableMsgType) {
+              console.log(`Executing Jathre Sahayaka Concierge turn for: ${message || eventData.interactive_id || cleanMsgType}`);
+              await jathreBotService.handleTurn({
+                event_type: 'message_received',
+                message,
+                interactive_id: eventData.interactive_id || null,
+                messagePayload: {
+                  ...(normalizedMessagePayload || {}),
+                  ...(eventData.fileUrl ? { file_url: eventData.fileUrl } : {}),
+                  ...(eventData.rawMessage ? { messageContext: eventData.rawMessage } : {})
+                },
+                senderNumber,
+                recipientNumber,
+                userId,
+                messageType,
+                contactId: eventData.contactId || contact?._id?.toString() || null,
+                contact,
+                whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
+                timestamp: new Date()
+              });
+              eventData._handledByConcierge = true;
+              break;
+            }
+            continue;
+          }
+
           const shouldExecute = this.checkMessageTriggerConditions(flow, message, senderNumber, recipientNumber, messageType, null, eventData, normalizedMessagePayload);
           console.log(`Should execute flow: ${shouldExecute}`);
           let jumpStart = null;
@@ -635,6 +701,41 @@ class AutomationEngine {
           }
         } else {
           console.log(`Flow not active or deleted:`, flow?.name);
+        }
+      }
+
+      // Direct fallback routing for configured Jathre Sahayaka phone (+917411001943 / 772106959316644)
+      // even before AutomationFlow is manually seeded.
+      if (!eventData._handledByConcierge) {
+        const recipientDigits = String(recipientNumber || '').replace(/\D/g, '');
+        const incomingMetaPhoneId = String(eventData.phoneNumberId || '').trim();
+        const isConfiguredJathreNumber =
+          incomingMetaPhoneId === JATHRE_DEFAULT_PHONE_NUMBER_ID ||
+          (JATHRE_DEFAULT_PHONE_SUFFIX && recipientDigits.endsWith(JATHRE_DEFAULT_PHONE_SUFFIX));
+        const cleanMsgType = String(messageType || 'text').toLowerCase();
+        const isIgnorableMsgType = ['reaction', 'system', 'system_messages', 'unsupported', 'call'].includes(cleanMsgType);
+
+        if (isConfiguredJathreNumber && !isIgnorableMsgType) {
+          console.log(`[JathreSahayaka] Direct routing turn for ${recipientNumber || incomingMetaPhoneId}`);
+          await jathreBotService.handleTurn({
+            event_type: 'message_received',
+            message,
+            interactive_id: eventData.interactive_id || null,
+            messagePayload: {
+              ...(normalizedMessagePayload || {}),
+              ...(eventData.fileUrl ? { file_url: eventData.fileUrl } : {}),
+              ...(eventData.rawMessage ? { messageContext: eventData.rawMessage } : {})
+            },
+            senderNumber,
+            recipientNumber,
+            userId,
+            messageType,
+            contactId: eventData.contactId || contact?._id?.toString() || null,
+            contact,
+            whatsappPhoneNumberId: eventData.whatsappPhoneNumberId,
+            timestamp: new Date()
+          });
+          eventData._handledByConcierge = true;
         }
       }
     } catch (error) {
@@ -2436,6 +2537,10 @@ class AutomationEngine {
 
     if (custom_logic === 'abhayavastra_bot_turn') {
       return await abhayaBotService.handleTurn(inputData);
+    }
+
+    if (custom_logic === 'jathre_bot_turn') {
+      return await jathreBotService.handleTurn(inputData);
     }
 
     if (custom_logic === 'fivestar_check_store') {

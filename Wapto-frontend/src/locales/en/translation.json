@@ -1662,5 +1662,6 @@
   "stages_reordered_success": "Stages reordered successfully",
   "segment_success_deleted": "Segment deleted successfully",
   "segment_success_bulk_deleted": "{{count}} segments deleted successfully",
-  "pipeline_created_success": "Pipeline created successfully"
+  "pipeline_created_success": "Pipeline created successfully",
+  "jathre_sahayaka": "Jathre Sahayaka"
 }

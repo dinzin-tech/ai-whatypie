@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import express from "express";
 import cors from "cors";
 import path from "path";
@@ -57,7 +58,13 @@ app.post("/api/webhook/paypal", handlePayPalWebhook);
 
 app.use("/webhook/facebook/leadgen", facebookLeadRoutes);
 
-app.use(express.json());
+app.use(express.json({
+  verify: (req, res, buf) => {
+    if (req.originalUrl?.startsWith("/webhook/whatsapp")) {
+      req.rawBody = buf;
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true }));
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
@@ -141,6 +148,7 @@ import taxRoutes from "./routes/tax.routes.js";
 import appointmentRoutes from "./routes/appointment.routes.js";
 import paymentGatewayConfigRoutes from "./routes/payment-gateway-config.routes.js";
 import paymentWebhookRoutes from "./routes/payment-webhook.routes.js";
+import jathreRoutes from "./routes/jathre.routes.js";
 
 
 import { redirectShortLink } from "./controllers/short-link.controller.js";
@@ -258,6 +266,7 @@ app.use("/api/appointments", appointmentRoutes);
 app.use("/api/payment-gateways", paymentGatewayConfigRoutes);
 
 app.use("/api/payments", paymentWebhookRoutes);
+app.use("/api/jathre", jathreRoutes);
 
 
 
@@ -283,6 +292,19 @@ function enqueueWebhookWork(senderKey, taskFn) {
 }
 
 app.post("/webhook/whatsapp", (req, res) => {
+  const appSecret = process.env.WHATSAPP_APP_SECRET;
+  if (appSecret) {
+    const sigHeader = req.get("x-hub-signature-256") || "";
+    const rawBuf = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+    const expected = "sha256=" + crypto.createHmac("sha256", appSecret).update(rawBuf).digest("hex");
+    const sigBuf = Buffer.from(sigHeader);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      console.warn("[Webhook] Invalid x-hub-signature-256 rejected");
+      return res.sendStatus(401);
+    }
+  }
+
   const io = app.get("io");
   const entries = req.body?.entry;
 

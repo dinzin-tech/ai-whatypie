@@ -82,6 +82,10 @@ import('./services/whatsapp/unified-whatsapp.service.js').then(module => {
   module.default.setIO(io);
 }).catch(err => console.error('Error setting IO in unifiedWhatsAppService:', err));
 
+import('./services/jathre-ticket.service.js').then(module => {
+  module.default.setIO(io);
+}).catch(err => console.error('Error setting IO in jathreTicketService:', err));
+
 io.on('connection', (socket) => {
   console.log('WebSocket client connected:', socket.id);
   socket.on('disconnect', () => {

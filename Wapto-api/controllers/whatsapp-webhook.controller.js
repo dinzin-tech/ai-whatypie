@@ -72,13 +72,13 @@ const triggerInboundMessageReceivedAutomation = async ({
   whatsappPhoneNumber,
   contactDoc,
   content,
-  interactiveId
+  interactiveId,
+  fileUrl = null
 }) => {
   try {
     const isFlowInteractive = interactiveId && String(interactiveId).includes('___');
     const automationMessage = isFlowInteractive ? interactiveId : content;
-
-    await automationEngine.triggerEvent('message_received', {
+    const eventPayload = {
       message: automationMessage,
       interactive_id: interactiveId,
       senderNumber: message.from,
@@ -90,11 +90,17 @@ const triggerInboundMessageReceivedAutomation = async ({
       waMessageId: message.id,
       waJid: message.from,
       contactId: contactDoc?._id?.toString(),
+      fileUrl: fileUrl || null,
+      rawMessage: message,
       timestamp: new Date(Number(message.timestamp) * 1000),
       event_type: 'message_received'
-    });
+    };
+
+    await automationEngine.triggerEvent('message_received', eventPayload);
+    return Boolean(eventPayload._handledByConcierge);
   } catch (automationError) {
     console.error('Error triggering automation:', automationError);
+    return false;
   }
 };
 
@@ -191,13 +197,17 @@ const processDownstreamInboundTasks = async ({
   }
 
   // 7b. Automation (message_received) — run before appointment handlers so flows still fire
-  await triggerInboundMessageReceivedAutomation({
+  const handledByConcierge = await triggerInboundMessageReceivedAutomation({
     message,
     whatsappPhoneNumber,
     contactDoc,
     content,
-    interactiveId
+    interactiveId,
+    fileUrl: messageDoc?.file_url || null
   });
+  if (handledByConcierge) {
+    automatedHandled = true;
+  }
 
   // 8. Isolated Downstream Work (Interactive Appointment Questionnaires)
   const metadata = contactDoc.metadata || {};

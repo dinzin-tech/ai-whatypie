@@ -113,6 +113,12 @@ import Language from './language.model.js';
 import Page from './pages.model.js';
 import Role from './role.model.js';
 import RolePermission from './rolePer.model.js';
+import JathreIncident from './jathre-incident.model.js';
+import JathreIncidentLog from './jathre-incident-log.model.js';
+import JathreVolunteer from './jathre-volunteer.model.js';
+import JathreLocation from './jathre-location.model.js';
+import JathreBotSession from './jathre-bot-session.model.js';
+import JathreConfig, { JathreCounter } from './jathre-config.model.js';
 
 const db = {
   User,
@@ -206,6 +212,13 @@ const db = {
   FacebookAdAccount,
   FacebookLeadForm,
   FacebookLead,
+  JathreIncident,
+  JathreIncidentLog,
+  JathreVolunteer,
+  JathreLocation,
+  JathreBotSession,
+  JathreConfig,
+  JathreCounter,
   mongoose,
 
 
@@ -250,6 +263,13 @@ export {
   FacebookAdAccount,
   FacebookLeadForm,
   FacebookLead,
+  JathreIncident,
+  JathreIncidentLog,
+  JathreVolunteer,
+  JathreLocation,
+  JathreBotSession,
+  JathreConfig,
+  JathreCounter,
   Segment,
   Plan, Template, Webhook, Subscription, PaymentHistory, AIModel, AgentTask, AutomationFlow, AutomationExecution, ChatAssignment, Contact, CustomField, Tag, Attachment, Campaign, DripCampaign, DripRecipient, UserSetting, EcommerceCatalog, EcommerceProduct, EcommerceOrder, EcommerceOrderStatusTemplate, LandingPage, MarketingWebsite, MarketingBlog, MarketingLead, ApiKey, Widget, ShortLink, ImportJob, ReplyMaterial, WorkingHours, Workspace, Sequence, SequenceStep, WabaConfiguration, Tax, GoogleAccount, GoogleCalendar, GoogleSheet, QuickReply, QuickReplyFavorite, KanbanFunnel , KanbanItem , connectDB
 };
