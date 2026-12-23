@@ -14,7 +14,9 @@ import {
   Role,
   Team,
   Permission,
-  TeamPermission
+  TeamPermission,
+  Workspace,
+  WhatsappWaba
 } from '../models/index.js';
 import { JATHRE_CATEGORIES, JATHRE_DEPARTMENTS, JATHRE_STATUSES, JATHRE_PRIORITIES } from '../models/jathre-incident.model.js';
 import { JATHRE_TEAMS, JATHRE_AVAILABILITIES } from '../models/jathre-volunteer.model.js';
@@ -1116,10 +1118,26 @@ export const upsertAccessAccount = async (req, res) => {
       }
     }
 
+    let workspace = await Workspace.findOne({ user_id: ownerId, deleted_at: null }).sort({ createdAt: -1 });
+    if (!workspace) {
+      workspace = await Workspace.create({
+        user_id: ownerId,
+        created_by: ownerId,
+        name: 'Jathre Sahayaka Workspace',
+        description: 'Visitor Assistance & Team Inbox Workspace'
+      });
+    }
+    await WhatsappWaba.updateMany(
+      { user_id: ownerId, workspace_id: null, deleted_at: null },
+      { $set: { workspace_id: workspace._id } }
+    ).catch(() => {});
+
     let user = await User.findOne({ email: normalizedEmail, deleted_at: null });
     if (user) {
-      // Prevent hijacking an unrelated workspace's user
+      // Allow linking unassigned accounts or super_admin reassignments; prevent hijacking another workspace's user
       const belongsHere =
+        !user.created_by ||
+        req.user?.role === 'super_admin' ||
         String(user._id) === String(ownerId) ||
         String(user.created_by || '') === String(ownerId);
       if (!belongsHere) {
@@ -1128,11 +1146,17 @@ export const upsertAccessAccount = async (req, res) => {
       user.name = String(name).trim();
       user.role_key = spec.roleKey;
       user.team_id = team._id;
+      if (String(user._id) !== String(ownerId)) {
+        user.created_by = ownerId;
+        user.role_id = agentRole._id;
+      }
       if (phone) user.phone = String(phone).trim();
       if (password && String(password).length >= 6) {
         user.password = await bcrypt.hash(String(password), 10);
       }
       user.status = true;
+      user.email_verified = true;
+      user.is_verified = true;
       await user.save();
     } else {
       if (!password || String(password).length < 6) {
@@ -1162,7 +1186,8 @@ export const upsertAccessAccount = async (req, res) => {
         email: user.email,
         role_key: user.role_key,
         desk: deskUpper,
-        team: spec.teamName
+        team: spec.teamName,
+        workspace_name: workspace.name
       }
     });
   } catch (err) {

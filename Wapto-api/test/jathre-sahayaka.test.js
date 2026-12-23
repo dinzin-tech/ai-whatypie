@@ -33,6 +33,8 @@ const { default: jathreConfigService } = await import('../services/jathre-config
 const { default: unifiedWhatsAppService } = await import('../services/whatsapp/unified-whatsapp.service.js');
 const { handleIncomingMessage } = await import('../controllers/whatsapp-webhook.controller.js');
 const { getIncidentDetail, listIncidents, upsertLocation, getIncidentMapPoints } = await import('../controllers/jathre.controller.js');
+const { getWorkspaces } = await import('../controllers/workspace.controller.js');
+const { Workspace, WhatsappWaba } = await import('../models/index.js');
 const { resolveDepartment } = await import('../services/jathre-ticket.service.js');
 const { default: AWSStorage } = await import('../utils/aws-storage.js');
 const { buildJathreSahayakaFlow, resolveJathrePhone } = await import('../scripts/seed-jathre-flow.js');
@@ -1260,4 +1262,50 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   assert.strictEqual(afterWebhookSent.length, 1, 'Webhook must produce exactly 1 Jathre reply without WabaConfiguration collision');
   assert.ok(afterWebhookSent[0].messageText.includes('Welcome to Nelamangala Kadlekai Jathre'));
   assert.ok(sentBeforeViolence >= 0);
+
+  // 6. ensureConfig E11000 duplicate-key recovery & volunteer Workspace auto-assignment
+  const origCfgCreate = JathreConfig.create;
+  const origCfgFindOne2 = JathreConfig.findOne;
+  t.after(() => {
+    JathreConfig.create = origCfgCreate;
+    JathreConfig.findOne = origCfgFindOne2;
+  });
+  let findCalls = 0;
+  const fallbackCfg = { _id: 'cfg_dup_ok', user_id: h.userId, whatsapp_phone_number_id: h.phoneMongoId };
+  JathreConfig.findOne = () => makeQueryMock((++findCalls === 1 ? null : fallbackCfg));
+  JathreConfig.create = async () => {
+    const err = new Error('E11000 duplicate key');
+    err.code = 11000;
+    throw err;
+  };
+  const recoveredCfg = await jathreConfigService.ensureConfig(h.userId);
+  assert.strictEqual(recoveredCfg._id, 'cfg_dup_ok');
+
+  const origWsFind = Workspace.find;
+  const origWsCreate = Workspace.create;
+  const origWabaFind = WhatsappWaba.find;
+  const origWabaUpdateMany = WhatsappWaba.updateMany;
+  const origUserUpdateOne = User.updateOne;
+  t.after(() => {
+    Workspace.find = origWsFind;
+    Workspace.create = origWsCreate;
+    WhatsappWaba.find = origWabaFind;
+    WhatsappWaba.updateMany = origWabaUpdateMany;
+    User.updateOne = origUserUpdateOne;
+  });
+  const testWabaId = '507f1f77bcf86cd799439803';
+  Workspace.find = () => makeQueryMock([]);
+  Workspace.create = async (doc) => ({ _id: 'ws_auto_1', ...doc });
+  WhatsappWaba.find = () => makeQueryMock([{ _id: testWabaId, connection_status: 'connected', provider: 'business_api', workspace_id: null }]);
+  WhatsappWaba.updateMany = async () => ({});
+  User.updateOne = async () => ({});
+
+  let wsResBody = null;
+  await getWorkspaces(
+    { user: { _id: 'vol_u1', role: 'agent', role_key: 'jathre_volunteer', owner_id: null } },
+    { status() { return this; }, json(b) { wsResBody = b; return this; } }
+  );
+  assert.strictEqual(wsResBody.success, true);
+  assert.strictEqual(wsResBody.data.length, 1);
+  assert.strictEqual(String(wsResBody.data[0].waba_id), testWabaId);
 });

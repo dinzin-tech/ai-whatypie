@@ -2,24 +2,41 @@
 "use client";
 
 import { useState } from "react";
-import { Edit2, Plus, UserPlus, X } from "lucide-react";
+import { Edit2, KeyRound, Plus, ShieldCheck, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   useCreateJathreVolunteerMutation,
+  useGetJathreAccessAccountsQuery,
   useGetJathreVolunteersQuery,
   useUpdateJathreVolunteerMutation,
+  useUpsertJathreAccessAccountMutation,
 } from "@/src/redux/api/jathreApi";
+import { useAppSelector } from "@/src/redux/hooks";
 import { JATHRE_TEAMS } from "./JathreConstants";
 
 export default function JathreVolunteersTab() {
+  const { user } = useAppSelector((state) => state.auth);
+  const canProvisionLogins = user?.role === "super_admin" || user?.role === "user";
+
   const [teamFilter, setTeamFilter] = useState("");
   const { data, isLoading } = useGetJathreVolunteersQuery(teamFilter ? { team: teamFilter } : {});
   const [createVolunteer, { isLoading: creating }] = useCreateJathreVolunteerMutation();
   const [updateVolunteer, { isLoading: updating }] = useUpdateJathreVolunteerMutation();
+  const { data: accessRes } = useGetJathreAccessAccountsQuery(undefined, { skip: !canProvisionLogins });
+  const [upsertAccess, { isLoading: savingAccess }] = useUpsertJathreAccessAccountMutation();
 
   const volunteers = data?.data || [];
+  const accessAccounts = accessRes?.data || [];
   const [modalOpen, setModalOpen] = useState(false);
+  const [accessModalOpen, setAccessModalOpen] = useState(false);
   const [editingVol, setEditingVol] = useState<any>(null);
+  const [accessForm, setAccessForm] = useState({
+    desk: "VOLUNTEER",
+    name: "",
+    email: "",
+    password: "",
+    phone: "",
+  });
   const [form, setForm] = useState({
     name: "",
     phone: "",
@@ -83,6 +100,20 @@ export default function JathreVolunteersTab() {
     }
   };
 
+  const handleSaveAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await upsertAccess(accessForm).unwrap();
+      toast.success(
+        `Login ready: ${res?.data?.email} (${res?.data?.desk}${res?.data?.workspace_name ? ` • Workspace: ${res.data.workspace_name}` : ""})`
+      );
+      setAccessForm({ desk: "VOLUNTEER", name: "", email: "", password: "", phone: "" });
+      setAccessModalOpen(false);
+    } catch (err: any) {
+      toast.error(err?.data?.message || "Failed to save portal login");
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-emerald-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
@@ -99,13 +130,24 @@ export default function JathreVolunteersTab() {
             Round-robin assignment selects only Active + Available volunteers.
           </span>
         </div>
-        <button
-          type="button"
-          onClick={openAdd}
-          className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1.5"
-        >
-          <UserPlus size={14} /> Add Volunteer
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {canProvisionLogins && (
+            <button
+              type="button"
+              onClick={() => setAccessModalOpen(true)}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 flex items-center gap-1.5"
+            >
+              <KeyRound size={14} /> Assign Volunteer Login
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openAdd}
+            className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1.5"
+          >
+            <UserPlus size={14} /> Add Volunteer
+          </button>
+        </div>
       </div>
 
       {/* Team Summary Pills */}
@@ -244,6 +286,119 @@ export default function JathreVolunteersTab() {
               <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-xs border rounded-lg">Cancel</button>
               <button type="submit" disabled={creating || updating} className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-1">
                 <Plus size={13} /> Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {canProvisionLogins && accessAccounts.length > 0 && (
+        <div className="rounded-xl border border-emerald-200 bg-white p-4 space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={16} className="text-emerald-700" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Portal Access Accounts (Auto-Assigned Workspace)</h4>
+                <p className="text-[11px] text-slate-500">Volunteers get access ONLY to Jathre Sahayaka (/jathre_sahayaka) &amp; Team Inbox Chat (/wa_chat).</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAccessModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1"
+            >
+              <KeyRound size={13} /> New / Update Login
+            </button>
+          </div>
+          <div className="overflow-x-auto border border-emerald-100 rounded-lg">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-emerald-50/70 border-b border-emerald-100 text-[11px] font-bold text-emerald-900 uppercase">
+                  <th className="py-2 px-3">Desk</th>
+                  <th className="py-2 px-3">Name</th>
+                  <th className="py-2 px-3">Email</th>
+                  <th className="py-2 px-3">Access Scope</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-emerald-50">
+                {accessAccounts.map((acc: any) => (
+                  <tr key={acc._id}>
+                    <td className="py-2 px-3 font-bold text-emerald-900">{acc.desk}</td>
+                    <td className="py-2 px-3 text-slate-900">{acc.name}</td>
+                    <td className="py-2 px-3 font-mono text-slate-700">{acc.email}</td>
+                    <td className="py-2 px-3 text-slate-600">
+                      {acc.desk === "VOLUNTEER"
+                        ? "Jathre Sahayaka + Chat Only"
+                        : acc.desk === "POLICE"
+                        ? "Police Desk Only"
+                        : acc.desk === "BBMP"
+                        ? "BBMP / Nagarasabha Only"
+                        : "Full Admin"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {accessModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveAccess} className="bg-white rounded-2xl border border-emerald-200 shadow-xl w-full max-w-md p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-emerald-950">Create / Assign Portal Login</h3>
+              <button type="button" onClick={() => setAccessModalOpen(false)}><X size={18} /></button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Creates or updates a login and automatically links your Workspace + WABA so agents never see &ldquo;No Workspaces Assigned&rdquo;.
+            </p>
+            <select
+              value={accessForm.desk}
+              onChange={(e) => setAccessForm((f) => ({ ...f, desk: e.target.value }))}
+              className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg bg-white font-semibold"
+            >
+              <option value="VOLUNTEER">Volunteer (/jathre_sahayaka + /wa_chat Only)</option>
+              <option value="POLICE">Police Desk</option>
+              <option value="BBMP">Nagarasabha / BBMP Desk</option>
+              <option value="ADMIN">Jathre Admin</option>
+            </select>
+            <input
+              required
+              placeholder="Volunteer / Officer Name"
+              value={accessForm.name}
+              onChange={(e) => setAccessForm((f) => ({ ...f, name: e.target.value }))}
+              className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg"
+            />
+            <input
+              required
+              type="email"
+              placeholder="Login Email (e.g. volunteer1@jathre.local)"
+              value={accessForm.email}
+              onChange={(e) => setAccessForm((f) => ({ ...f, email: e.target.value }))}
+              className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg"
+            />
+            <input
+              type="password"
+              placeholder="Password (min 6 chars; leave blank to keep existing)"
+              value={accessForm.password}
+              onChange={(e) => setAccessForm((f) => ({ ...f, password: e.target.value }))}
+              className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg"
+            />
+            <input
+              placeholder="Phone (Optional)"
+              value={accessForm.phone}
+              onChange={(e) => setAccessForm((f) => ({ ...f, phone: e.target.value }))}
+              className="w-full px-3 py-2 text-xs border border-emerald-200 rounded-lg"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setAccessModalOpen(false)} className="px-4 py-2 text-xs border rounded-lg">Cancel</button>
+              <button
+                type="submit"
+                disabled={savingAccess}
+                className="px-4 py-2 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-1"
+              >
+                <KeyRound size={13} /> {savingAccess ? "Saving..." : "Save & Assign Workspace"}
               </button>
             </div>
           </form>

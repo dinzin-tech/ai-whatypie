@@ -1,4 +1,4 @@
-import { Workspace, WhatsappWaba } from '../models/index.js';
+import { Workspace, WhatsappWaba, WhatsappPhoneNumber, User } from '../models/index.js';
 
 export const createWorkspace = async (req, res) => {
     try {
@@ -34,21 +34,51 @@ export const createWorkspace = async (req, res) => {
 
 export const getWorkspaces = async (req, res) => {
     try {
-        const userId = req.user.owner_id;
-        const workspaces = await Workspace.find({
-            user_id: userId,
-            deleted_at: null
-        }).sort({ createdAt: -1 }).lean();
+        let userId = req.user.owner_id;
 
+        if (!userId && req.user.role === 'agent') {
+            const jathrePhone =
+                await WhatsappPhoneNumber.findOne({ phone_number_id: process.env.JATHRE_PHONE_NUMBER_ID || '772106959316644', deleted_at: null }).lean() ||
+                await WhatsappPhoneNumber.findOne({ deleted_at: null }).lean();
+            if (jathrePhone?.user_id) {
+                userId = jathrePhone.user_id;
+                await User.updateOne({ _id: req.user._id }, { $set: { created_by: userId } }).catch(() => {});
+            }
+        }
 
-        const connectedWabas = await WhatsappWaba.find({
-            user_id: userId,
-            workspace_id: { $in: workspaces.map(ws => ws._id) },
-            deleted_at: null
-        }).lean();
+        let workspaces = userId
+            ? await Workspace.find({ user_id: userId, deleted_at: null }).sort({ createdAt: -1 }).lean()
+            : [];
+
+        const isJathreUser = ['police', 'bbmp', 'nagarasabha', 'jathre_volunteer', 'community_admin'].includes(
+            String(req.user.role_key || '').toLowerCase()
+        );
+        if (workspaces.length === 0 && userId && (req.user.role === 'agent' || isJathreUser)) {
+            const createdWs = await Workspace.create({
+                user_id: userId,
+                created_by: userId,
+                name: 'Jathre Sahayaka Workspace',
+                description: 'Auto-assigned workspace for visitor assistance & team inbox'
+            });
+            await WhatsappWaba.updateMany(
+                { user_id: userId, workspace_id: null, deleted_at: null },
+                { $set: { workspace_id: createdWs._id } }
+            ).catch(() => {});
+            workspaces = [createdWs.toObject ? createdWs.toObject() : createdWs];
+        }
+
+        const connectedWabas = userId
+            ? await WhatsappWaba.find({
+                user_id: userId,
+                deleted_at: null
+            }).lean()
+            : [];
 
         const result = workspaces.map(ws => {
-            const waba = connectedWabas.find(w => w.workspace_id.toString() === ws._id.toString());
+            let waba = connectedWabas.find(w => w.workspace_id && w.workspace_id.toString() === ws._id.toString());
+            if (!waba && workspaces.length === 1 && connectedWabas.length > 0) {
+                waba = connectedWabas.find(w => w.connection_status === 'connected') || connectedWabas[0];
+            }
             return {
                 ...ws,
                 waba_id: waba?._id || null,

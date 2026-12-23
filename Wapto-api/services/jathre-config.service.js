@@ -15,7 +15,15 @@ class JathreConfigService {
   async ensureConfig(userId) {
     let config = await JathreConfig.findOne({ user_id: userId });
     if (!config) {
-      config = await JathreConfig.create({ user_id: userId });
+      try {
+        config = await JathreConfig.create({ user_id: userId });
+      } catch (createErr) {
+        if (createErr?.code === 11000) {
+          config = await JathreConfig.findOne({ user_id: userId });
+        } else {
+          throw createErr;
+        }
+      }
     }
 
     if (!config.whatsapp_phone_number_id) {

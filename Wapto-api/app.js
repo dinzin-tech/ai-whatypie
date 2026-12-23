@@ -59,6 +59,7 @@ app.post("/api/webhook/paypal", handlePayPalWebhook);
 app.use("/webhook/facebook/leadgen", facebookLeadRoutes);
 
 app.use(express.json({
+  limit: "5mb",
   verify: (req, res, buf) => {
     if (req.originalUrl?.startsWith("/webhook/whatsapp")) {
       req.rawBody = buf;
