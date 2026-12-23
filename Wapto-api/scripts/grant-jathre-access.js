@@ -95,21 +95,21 @@ async function main() {
           : 'Jathre Nagarasabha / BBMP Desk';
       const permSlugs =
         desk === 'volunteer'
-          ? ['manage.conversations']
-          : ['view.dashboard', 'manage.conversations', 'view.contacts'];
+          ? ['view.workspace', 'manage.conversations', 'view.contacts', 'view.tags', 'view.unified_whatsapp']
+          : ['view.workspace', 'view.dashboard', 'manage.conversations', 'view.contacts', 'view.tags', 'view.unified_whatsapp'];
       let team = await Team.findOne({ user_id: ownerId, name: teamName, deleted_at: null });
       if (!team) {
         team = await Team.create({ user_id: ownerId, name: teamName, status: 'active' });
-        const perms = await Permission.find({
-          slug: { $in: permSlugs }
-        }).lean();
-        for (const perm of perms) {
-          await TeamPermission.findOneAndUpdate(
-            { team_id: team._id, permission_id: perm._id },
-            { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
-            { upsert: true }
-          );
-        }
+      }
+      const perms = await Permission.find({
+        slug: { $in: permSlugs }
+      }).lean();
+      for (const perm of perms) {
+        await TeamPermission.findOneAndUpdate(
+          { team_id: team._id, permission_id: perm._id },
+          { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
+          { upsert: true }
+        );
       }
       teamId = team._id;
     }

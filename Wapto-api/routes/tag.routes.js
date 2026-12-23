@@ -10,7 +10,7 @@ router.use(authenticate);
 router.use(requireSubscription);
 
 router.post('/', checkPlanLimit('tags'), checkPermission('create.tags'), tagController.createTag);
-router.get('/', checkPermission('view.tags'), tagController.getTags);
+router.get('/', checkPermission(['view.tags', 'manage.conversations']), tagController.getTags);
 router.get('/:id', checkPermission('view.tags'), tagController.getTagById);
 router.put('/:id', checkPermission('update.tags'), tagController.updateTag);
 router.delete('/delete', checkPermission('delete.tags'), tagController.deleteTags);

@@ -7,10 +7,17 @@ const router = express.Router();
 
 router.use(authenticate);
 
-router.get('/connected', checkPermission('view.workspace'), workspaceController.getConnectedWorkspaces);
+const allowAgentWorkspaceRead = (req, res, next) => {
+  if (req.user?.role === 'agent') {
+    return next();
+  }
+  return checkPermission('view.workspace')(req, res, next);
+};
+
+router.get('/connected', allowAgentWorkspaceRead, workspaceController.getConnectedWorkspaces);
 router.post('/', checkPermission('create.workspace'), workspaceController.createWorkspace);
-router.get('/', checkPermission('view.workspace'), workspaceController.getWorkspaces);
-router.get('/:id', checkPermission('view.workspace'), workspaceController.getWorkspaceById);
+router.get('/', allowAgentWorkspaceRead, workspaceController.getWorkspaces);
+router.get('/:id', allowAgentWorkspaceRead, workspaceController.getWorkspaceById);
 router.patch('/:id', checkPermission('update.workspace'), workspaceController.updateWorkspace);
 router.delete('/:id', checkPermission('delete.workspace'), workspaceController.deleteWorkspace);
 

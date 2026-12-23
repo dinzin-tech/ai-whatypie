@@ -19,6 +19,7 @@ import { WorkspaceEmptyState } from "@/src/components/workspace/WorkspaceEmptySt
 import { UserMenu } from "@/src/components/workspace/UserMenu";
 import { Button } from "antd";
 import { ROUTES } from "@/src/constants";
+import { usePermissions } from "@/src/hooks/usePermissions";
 
 export default function WorkspacePage() {
   const router = useRouter();
@@ -39,13 +40,14 @@ export default function WorkspacePage() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const isAgent = user?.role === "agent";
+  const { getFirstAvailableRoute } = usePermissions();
 
   const handleSelect = useCallback(
     (workspace: Workspace) => {
       dispatch(setWorkspace(workspace));
-      router.push(ROUTES.Dashboard);
+      router.push(getFirstAvailableRoute());
     },
-    [dispatch, isAgent, router]
+    [dispatch, getFirstAvailableRoute, router]
   );
 
   const handleConnectWaba = useCallback(

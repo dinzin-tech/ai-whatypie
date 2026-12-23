@@ -1523,3 +1523,46 @@ test('AWSStorage ensureBucketExists handles GCS 404->403 scope error without thr
     else process.env.GCP_PROJECT_ID = prevProject;
   }
 });
+
+test('Volunteer agent passes workspace read and multi-slug checkPermission cleanly', async () => {
+  const { Permission, TeamPermission } = await import('../models/index.js');
+  const { checkPermission } = await import('../middlewares/permission.js');
+  const origPermFind = Permission.find;
+  const origTeamExists = TeamPermission.exists;
+
+  try {
+    Permission.find = () => makeQueryMock([{ _id: 'perm_conv', slug: 'manage.conversations' }]);
+    let seenQuery = null;
+    TeamPermission.exists = async (q) => {
+      seenQuery = q;
+      return { _id: 'tp_1' };
+    };
+
+    const mw = checkPermission(['view.unified_whatsapp', 'manage.conversations']);
+    let nextCalled = false;
+    await mw(
+      { user: { _id: 'u_vol', role_id: { name: 'agent' }, team_id: 'team_vol' } },
+      { status() { return this; }, json() { return this; } },
+      () => { nextCalled = true; }
+    );
+    assert.strictEqual(nextCalled, true);
+    assert.deepStrictEqual(seenQuery, {
+      team_id: 'team_vol',
+      permission_id: { $in: ['perm_conv'] }
+    });
+
+    TeamPermission.exists = async () => null;
+    let deniedStatus = 0;
+    let deniedBody = null;
+    await mw(
+      { user: { _id: 'u_vol', role_id: { name: 'agent' }, team_id: 'team_vol' } },
+      { status(c) { deniedStatus = c; return this; }, json(b) { deniedBody = b; return this; } },
+      () => {}
+    );
+    assert.strictEqual(deniedStatus, 403);
+    assert.ok(deniedBody.message.includes('Team permission missing'));
+  } finally {
+    Permission.find = origPermFind;
+    TeamPermission.exists = origTeamExists;
+  }
+});

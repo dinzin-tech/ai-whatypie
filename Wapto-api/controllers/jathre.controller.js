@@ -1108,10 +1108,26 @@ export const proxyIncidentPhoto = async (req, res) => {
 
 // ---------- DEPARTMENT & ADMIN ACCESS ACCOUNTS ----------
 const DESK_ACCOUNT_ROLES = {
-  POLICE: { roleKey: 'police', teamName: 'Jathre Police Desk', perms: ['view.dashboard', 'manage.conversations', 'view.contacts'] },
-  BBMP: { roleKey: 'bbmp', teamName: 'Jathre Nagarasabha / BBMP Desk', perms: ['view.dashboard', 'manage.conversations', 'view.contacts'] },
-  VOLUNTEER: { roleKey: 'jathre_volunteer', teamName: 'Jathre Volunteer (Dashboard + Chat)', perms: ['manage.conversations'] },
-  ADMIN: { roleKey: 'community_admin', teamName: 'Jathre Admin Desk', perms: ['view.dashboard', 'manage.conversations', 'view.contacts'] }
+  POLICE: {
+    roleKey: 'police',
+    teamName: 'Jathre Police Desk',
+    perms: ['view.workspace', 'view.dashboard', 'manage.conversations', 'view.contacts', 'view.tags', 'view.unified_whatsapp']
+  },
+  BBMP: {
+    roleKey: 'bbmp',
+    teamName: 'Jathre Nagarasabha / BBMP Desk',
+    perms: ['view.workspace', 'view.dashboard', 'manage.conversations', 'view.contacts', 'view.tags', 'view.unified_whatsapp']
+  },
+  VOLUNTEER: {
+    roleKey: 'jathre_volunteer',
+    teamName: 'Jathre Volunteer (Dashboard + Chat)',
+    perms: ['view.workspace', 'manage.conversations', 'view.contacts', 'view.tags', 'view.unified_whatsapp']
+  },
+  ADMIN: {
+    roleKey: 'community_admin',
+    teamName: 'Jathre Admin Desk',
+    perms: ['view.workspace', 'view.dashboard', 'manage.conversations', 'view.contacts', 'view.tags', 'view.unified_whatsapp']
+  }
 };
 
 export const listAccessAccounts = async (req, res) => {
@@ -1180,43 +1196,6 @@ export const upsertAccessAccount = async (req, res) => {
       return res.status(500).json({ success: false, message: 'agent role not found in database' });
     }
 
-    let team = null;
-    if (deskUpper !== 'ADMIN') {
-      team = await Team.findOne({ user_id: ownerId, name: spec.teamName, deleted_at: null });
-      if (!team) {
-        team = await Team.create({
-          user_id: ownerId,
-          name: spec.teamName,
-          description: `Auto-created for ${spec.teamName}`,
-          status: 'active'
-        });
-        const perms = await Permission.find({
-          slug: { $in: spec.perms }
-        }).lean();
-        for (const perm of perms) {
-          await TeamPermission.findOneAndUpdate(
-            { team_id: team._id, permission_id: perm._id },
-            { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
-            { upsert: true }
-          );
-        }
-      }
-    }
-
-    let workspace = await Workspace.findOne({ user_id: ownerId, deleted_at: null }).sort({ createdAt: -1 });
-    if (!workspace) {
-      workspace = await Workspace.create({
-        user_id: ownerId,
-        created_by: ownerId,
-        name: 'Jathre Sahayaka Workspace',
-        description: 'Visitor Assistance & Team Inbox Workspace'
-      });
-    }
-    await WhatsappWaba.updateMany(
-      { user_id: ownerId, workspace_id: null, deleted_at: null },
-      { $set: { workspace_id: workspace._id } }
-    ).catch(() => {});
-
     let user = await User.findOne({ email: normalizedEmail, deleted_at: null }).populate('role_id', 'name');
     if (user) {
       const existingRoleName = String(user.role_id?.name || '').toLowerCase();
@@ -1241,7 +1220,49 @@ export const upsertAccessAccount = async (req, res) => {
       if (!belongsHere) {
         return res.status(409).json({ success: false, message: 'Email is already registered to another workspace' });
       }
+    } else if (!password || String(password).length < 6) {
+      return res.status(400).json({ success: false, message: 'Password (min 6 characters) is required for new accounts' });
+    }
 
+    let team = null;
+    if (deskUpper !== 'ADMIN') {
+      team = await Team.findOne({ user_id: ownerId, name: spec.teamName, deleted_at: null });
+      if (!team) {
+        team = await Team.create({
+          user_id: ownerId,
+          name: spec.teamName,
+          description: `Auto-created for ${spec.teamName}`,
+          status: 'active'
+        });
+      }
+      const perms = await Permission.find({
+        slug: { $in: spec.perms }
+      }).lean();
+      for (const perm of perms) {
+        await TeamPermission.findOneAndUpdate(
+          { team_id: team._id, permission_id: perm._id },
+          { $setOnInsert: { team_id: team._id, permission_id: perm._id } },
+          { upsert: true }
+        );
+      }
+    }
+
+    let workspace = await Workspace.findOne({ user_id: ownerId, deleted_at: null }).sort({ createdAt: -1 });
+    if (!workspace) {
+      workspace = await Workspace.create({
+        user_id: ownerId,
+        created_by: ownerId,
+        name: 'Jathre Sahayaka Workspace',
+        description: 'Visitor Assistance & Team Inbox Workspace'
+      });
+    }
+    await WhatsappWaba.updateMany(
+      { user_id: ownerId, workspace_id: null, deleted_at: null },
+      { $set: { workspace_id: workspace._id } }
+    ).catch(() => {});
+
+    if (user) {
+      const existingRoleName = String(user.role_id?.name || '').toLowerCase();
       user.name = String(name).trim();
       user.role_key = spec.roleKey;
       if (deskUpper === 'ADMIN') {
