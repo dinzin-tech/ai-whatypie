@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import mongoose from 'mongoose';
-import { AutomationFlow, AutomationExecution, Contact, EcommerceOrder, EcommerceCatalog, Message, WhatsappPhoneNumber, Template, Tag, ContactTag, ChatAssignment, Chatbot, AIModel, FiveStarCheckoutSession } from '../models/index.js';
+import { AutomationFlow, AutomationExecution, Contact, EcommerceOrder, EcommerceCatalog, Message, WhatsappPhoneNumber, Template, Tag, ContactTag, ChatAssignment, Chatbot, AIModel, FiveStarCheckoutSession, JathreConfig } from '../models/index.js';
 import unifiedWhatsAppService from '../services/whatsapp/unified-whatsapp.service.js';
 import { getSheetsClient, getCalendarClient, handleGoogleApiError } from './google-api-helper.js';
 import { PROVIDER_TYPES } from '../services/whatsapp/unified-whatsapp.service.js';
@@ -20,6 +20,8 @@ const ABHAYA_VASTRA_FLOW_NAME_CONST = 'Abhaya Vastra WhatsApp Order Booking (No-
 const JATHRE_FLOW_NAME_CONST = 'Jathre Sahayaka – Visitor Assistance (Bilingual)';
 const JATHRE_DEFAULT_PHONE_NUMBER_ID = process.env.JATHRE_PHONE_NUMBER_ID || '772106959316644';
 const JATHRE_DEFAULT_PHONE_SUFFIX = String(process.env.JATHRE_PHONE_NUMBER || '917411001943').replace(/\D/g, '').slice(-10);
+const JATHRE_CONFIG_PHONE_CACHE = new Map();
+const JATHRE_CONFIG_CACHE_TTL_MS = 30 * 1000;
 const PHONE_TARGET_CACHE = new Map();
 const PHONE_TARGET_TTL_MS = 60 * 1000;
 
@@ -335,7 +337,26 @@ class AutomationEngine {
       const recipientDigitsEarly = String(recipientNumber || '').replace(/\D/g, '');
       const incomingMetaPhoneIdEarly = String(eventData.phoneNumberId || '').trim();
       const isJathreInteractiveId = String(eventData.interactive_id || '').startsWith('js:');
+      let isJathreConfigPhone = false;
+      if (eventData.whatsappPhoneNumberId) {
+        const cacheKey = String(eventData.whatsappPhoneNumberId);
+        const cached = JATHRE_CONFIG_PHONE_CACHE.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          isJathreConfigPhone = cached.matched;
+        } else {
+          const jathreCfg = await JathreConfig.findOne({
+            whatsapp_phone_number_id: eventData.whatsappPhoneNumberId,
+            is_active: true
+          }).select('_id').lean().catch(() => null);
+          isJathreConfigPhone = Boolean(jathreCfg);
+          JATHRE_CONFIG_PHONE_CACHE.set(cacheKey, {
+            matched: isJathreConfigPhone,
+            expiresAt: Date.now() + JATHRE_CONFIG_CACHE_TTL_MS
+          });
+        }
+      }
       const isConfiguredJathrePhone =
+        isJathreConfigPhone ||
         incomingMetaPhoneIdEarly === JATHRE_DEFAULT_PHONE_NUMBER_ID ||
         (JATHRE_DEFAULT_PHONE_SUFFIX && recipientDigitsEarly.endsWith(JATHRE_DEFAULT_PHONE_SUFFIX));
 

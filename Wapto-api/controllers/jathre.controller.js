@@ -845,6 +845,7 @@ export const updateConfig = async (req, res) => {
       'whatsapp_phone_number_id',
       'configured_whatsapp_number',
       'ai_enabled',
+      'messaging_mode',
       'retention_days',
       'temporary_event_mode',
       'event_duration_days',

@@ -257,8 +257,13 @@ class JathreBotService {
       ? this.sanitizeInteractivePayload(rawBase)
       : rawBase;
 
-    // WhatsApp interactive body max is 1024 chars — downgrade cleanly to text when longer
-    if (base.messageType === 'interactive' && String(base.messageText || '').length > 1000) {
+    const usePlainNumberedWebMode =
+      base.providerType === 'baileys' ||
+      ctx.messagingMode !== 'interactive' ||
+      String(base.messageText || '').length > 1000;
+
+    // WhatsApp Web / Baileys compatible mode (or interactive bodies > 1024 chars): send clean numbered text instead of interactive widgets
+    if (base.messageType === 'interactive' && usePlainNumberedWebMode) {
       const fallbackText = this.buildInteractiveFallbackText(base);
       return unifiedWhatsAppService.sendMessage(ctx.userId, {
         ...base,
@@ -294,15 +299,36 @@ class JathreBotService {
 
   buildInteractiveFallbackText(payload) {
     const parts = [];
-    if (payload.messageText) parts.push(payload.messageText);
+    const mainText = String(payload.messageText || '').trim();
+    if (mainText) parts.push(mainText);
+
     if (payload.interactiveType === 'button' && Array.isArray(payload.buttonParams)) {
-      parts.push(payload.buttonParams.map((b, i) => `${i + 1}. ${b.title}`).join('\n'));
+      const ids = payload.buttonParams.map((b) => String(b.id || ''));
+      if (ids.includes('js:cmd:menu') && ids.includes('js:cmd:volunteer')) {
+        parts.push('━━━━━━━━━━━━━━\n• Reply *0* or *MENU* for Main Menu\n• Reply *9* or *VOLUNTEER* to talk to a Volunteer');
+      } else if (ids.some((id) => id.includes('skip_gps') || id.includes('skip_photo') || id.includes('skip_contact'))) {
+        parts.push('👉 Reply *SKIP* to continue without this.');
+      } else {
+        const hasNumberedAlready = /(^|\n)\s*1\.\s+/.test(mainText);
+        if (!hasNumberedAlready) {
+          parts.push(
+            payload.buttonParams
+              .map((b, i) => {
+                const t = String(b.title || '').trim();
+                return /^\d+\.\s*/.test(t) ? t : `${i + 1}. ${t}`;
+              })
+              .join('\n')
+          );
+        }
+      }
     } else if (payload.interactiveType === 'list' && Array.isArray(payload.listParams?.items)) {
-      if (!payload.messageText) {
+      if (!mainText) {
         parts.push(payload.listParams.items.map((item) => item.title).join('\n'));
       }
     }
-    if (payload.footerText) parts.push(payload.footerText);
+    if (payload.footerText && !mainText.includes(payload.footerText)) {
+      parts.push(payload.footerText);
+    }
     return parts.join('\n\n');
   }
 
@@ -493,6 +519,11 @@ class JathreBotService {
     const phoneDoc = await this.resolvePhoneDoc(whatsappPhoneNumberId);
     const contactDoc = contact || (contactId ? await Contact.findById(contactId).lean() : null);
     const visitorName = contactDoc?.name && contactDoc.name !== visitorPhone ? contactDoc.name : '';
+    const cfgDoc = await JathreConfig.findOne({ user_id: userId }).select('messaging_mode').lean().catch(() => null);
+    const messagingMode =
+      phoneDoc?.waba_id?.provider === 'baileys'
+        ? 'numbered_text'
+        : (cfgDoc?.messaging_mode || 'numbered_text');
 
     const ctx = {
       userId,
@@ -501,7 +532,8 @@ class JathreBotService {
       visitorPhone,
       recipientNumber: recipientNumber || phoneDoc?.display_phone_number || '',
       contactId: contactDoc?._id || contactId || null,
-      visitorName
+      visitorName,
+      messagingMode
     };
 
     const session = await this.getSession(userId, whatsappPhoneNumberId, visitorPhone, contactDoc);

@@ -1,5 +1,8 @@
 export const ENTRY_KEYWORDS = [
   'hi',
+  'hey',
+  'hii',
+  'hlo',
   'hello',
   'help',
   'jathre',
@@ -37,8 +40,8 @@ export const WELCOME_MESSAGES = {
 };
 
 export const MAIN_MENU_TEXT = {
-  kn: `ನಿಮಗೆ ಯಾವ ಸಹಾಯ ಬೇಕಾಗಿದೆ?\n\n1. ಸಮಸ್ಯೆಯನ್ನು ವರದಿ ಮಾಡಿ\n2. ಕಳೆದುಹೋದ / ಸಿಕ್ಕ ವಸ್ತುಗಳು\n3. ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆಯಾಗಿದ್ದಾರೆ\n4. ಸ್ಥಳ ಮತ್ತು ದಾರಿ ಮಾಹಿತಿ\n5. ವೈದ್ಯಕೀಯ ಸಹಾಯ\n6. ಪಾರ್ಕಿಂಗ್ ಮಾಹಿತಿ\n7. ಇತರೆ ಸಹಾಯ\n8. ನನ್ನ ದೂರಿನ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ\n9. ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಮಾತನಾಡಿ\n\n_(ಈ ಸಮುದಾಯ ಸಹಾಯ ಸೇವೆಯು ಅಧಿಕೃತ ಸರ್ಕಾರಿ/ಪೊಲೀಸ್ ಸೇವೆಯಲ್ಲ. ತುರ್ತು ಪರಿಸ್ಥಿತಿಗೆ 112 ಕರೆ ಮಾಡಿ.)_`,
-  en: `How can we help you today?\n\n1. Report a Problem\n2. Lost & Found\n3. Missing Person / Child\n4. Location & Directions\n5. Medical Assistance\n6. Parking Information\n7. Other Assistance\n8. Check My Complaint Status\n9. Talk to a Volunteer\n\n_(Community volunteer initiative — not an official government or police service. For emergencies in India, call 112.)_`
+  kn: `ನಿಮಗೆ ಯಾವ ಸಹಾಯ ಬೇಕಾಗಿದೆ? (ದಯವಿಟ್ಟು *1 ರಿಂದ 9* ಸಂಖ್ಯೆಯನ್ನು ಕಳುಹಿಸಿ)\n\n1. ಸಮಸ್ಯೆಯನ್ನು ವರದಿ ಮಾಡಿ\n2. ಕಳೆದುಹೋದ / ಸಿಕ್ಕ ವಸ್ತುಗಳು\n3. ವ್ಯಕ್ತಿ / ಮಗು ಕಾಣೆಯಾಗಿದ್ದಾರೆ\n4. ಸ್ಥಳ ಮತ್ತು ದಾರಿ ಮಾಹಿತಿ\n5. ವೈದ್ಯಕೀಯ ಸಹಾಯ\n6. ಪಾರ್ಕಿಂಗ್ ಮಾಹಿತಿ\n7. ಇತರೆ ಸಹಾಯ\n8. ನನ್ನ ದೂರಿನ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ\n9. ಸ್ವಯಂಸೇವಕರೊಂದಿಗೆ ಮಾತನಾಡಿ\n\n_(ಈ ಸಮುದಾಯ ಸಹಾಯ ಸೇವೆಯು ಅಧಿಕೃತ ಸರ್ಕಾರಿ/ಪೊಲೀಸ್ ಸೇವೆಯಲ್ಲ. ತುರ್ತು ಪರಿಸ್ಥಿತಿಗೆ 112 ಕರೆ ಮಾಡಿ.)_`,
+  en: `How can we help you today? *(Reply with a number 1–9)*\n\n1. Report a Problem\n2. Lost & Found\n3. Missing Person / Child\n4. Location & Directions\n5. Medical Assistance\n6. Parking Information\n7. Other Assistance\n8. Check My Complaint Status\n9. Talk to a Volunteer\n\n_(Community volunteer initiative — not an official government or police service. For emergencies in India, call 112.)_`
 };
 
 export const MAIN_MENU_LIST_ITEMS = {

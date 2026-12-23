@@ -353,7 +353,11 @@ export default class BaileysProvider extends BaseProvider {
                 return;
             }
 
-            let contact = await Contact.findOne({ phone_number: senderNumber, created_by: userId });
+            let contact = await Contact.findOne({
+                phone_number: { $in: [senderNumber, `+${senderNumber}`] },
+                $or: [{ user_id: userId }, { created_by: userId }],
+                deleted_at: null
+            });
             if (!contact) {
                 contact = await Contact.create({
                     phone_number: senderNumber,
@@ -367,6 +371,21 @@ export default class BaileysProvider extends BaseProvider {
             const unwrapped = this.unwrapMessage(msg.message);
             const messageType = this.getBaileysMessageType(unwrapped);
             const content = this.getBaileysMessageContent(unwrapped, messageType);
+            const interactiveId =
+                unwrapped?.buttonsResponseMessage?.selectedButtonId ||
+                unwrapped?.listResponseMessage?.singleSelectReply?.selectedRowId ||
+                null;
+            const rawMessageContext = messageType === 'location' && unwrapped?.locationMessage
+                ? {
+                    type: 'location',
+                    location: {
+                        latitude: unwrapped.locationMessage.degreesLatitude,
+                        longitude: unwrapped.locationMessage.degreesLongitude,
+                        name: unwrapped.locationMessage.name || null,
+                        address: unwrapped.locationMessage.address || null
+                    }
+                }
+                : null;
 
             let replyMessageId = unwrapped?.extendedTextMessage?.contextInfo?.stanzaId || null;
             let reactionMessageId = null;
@@ -475,19 +494,26 @@ export default class BaileysProvider extends BaseProvider {
             }
 
             if (!fromMe) {
+                let conciergeHandled = false;
                 try {
-                    await automationEngine.triggerEvent("message_received", {
+                    const eventPayload = {
                         message: content,
+                        interactive_id: interactiveId,
                         senderNumber: senderNumber,
                         recipientNumber: myNumber,
                         messageType: messageType,
                         userId: userId.toString(),
                         whatsappPhoneNumberId: phone?._id?.toString(),
+                        phoneNumberId: phone?.phone_number_id || null,
                         waMessageId: msg.key.id,
                         waJid: senderJid,
                         contactId: contact._id.toString(),
+                        fileUrl: fileUrl || null,
+                        rawMessage: rawMessageContext,
                         timestamp: new Date(msg.messageTimestamp * 1000),
-                    });
+                    };
+                    await automationEngine.triggerEvent("message_received", eventPayload);
+                    conciergeHandled = Boolean(eventPayload._handledByConcierge);
                 } catch (automationError) {
                     console.error('Error triggering automation engine:', automationError);
                 }
@@ -501,7 +527,10 @@ export default class BaileysProvider extends BaseProvider {
                     }
                     await contact.save();
 
-                    let automatedHandled = false;
+                    let automatedHandled = conciergeHandled;
+                    if (automatedHandled) {
+                        return;
+                    }
 
                     const open = await isWithinWorkingHours(wabaId);
                     console.log("open0", open, config)
@@ -590,6 +619,7 @@ export default class BaileysProvider extends BaseProvider {
         if (!message) return 'text';
         const type = Object.keys(message)[0];
         if (type === 'conversation' || type === 'extendedTextMessage') return 'text';
+        if (type === 'buttonsResponseMessage' || type === 'listResponseMessage') return 'interactive';
         if (type === 'imageMessage') return 'image';
         if (type === 'videoMessage') return 'video';
         if (type === 'audioMessage') return 'audio';
@@ -602,6 +632,13 @@ export default class BaileysProvider extends BaseProvider {
     getBaileysMessageContent(message, type) {
         if (!message) return '';
         if (type === 'text') return message.conversation || message.extendedTextMessage?.text || '';
+        if (type === 'interactive') {
+            return (
+                message.buttonsResponseMessage?.selectedDisplayText ||
+                message.listResponseMessage?.title ||
+                ''
+            );
+        }
         if (type === 'image') return message.imageMessage?.caption || '';
         if (type === 'video') return message.videoMessage?.caption || '';
         if (type === 'document') return message.documentMessage?.caption || '';
@@ -653,7 +690,20 @@ export default class BaileysProvider extends BaseProvider {
             };
         }
 
-        if (messageType === 'text' || (!isUrl && !isLocalFile && mediaUrl)) {
+        if (messageType === 'interactive' || messageType === 'catalog') {
+            const parts = [];
+            if (messageText) parts.push(messageText);
+            if (Array.isArray(params.buttonParams) && params.buttonParams.length > 0 && !/(^|\n)\s*1\.\s+/.test(messageText || '')) {
+                parts.push(params.buttonParams.map((b, i) => (/^\d+\.\s*/.test(String(b.title || '')) ? b.title : `${i + 1}. ${b.title}`)).join('\n'));
+            }
+            if (Array.isArray(params.listParams?.items) && params.listParams.items.length > 0 && !messageText) {
+                parts.push(params.listParams.items.map((it) => it.title).join('\n'));
+            }
+            if (params.footerText && !String(messageText || '').includes(params.footerText)) {
+                parts.push(params.footerText);
+            }
+            result = await sock.sendMessage(jid, { text: parts.join('\n\n') || 'Options' }, sendOptions);
+        } else if (messageType === 'text' || (!isUrl && !isLocalFile && mediaUrl)) {
             const textToSend = messageText || (mediaUrl && !isUrl && !isLocalFile ? mediaUrl : '');
             result = await sock.sendMessage(jid, { text: textToSend }, sendOptions);
         } else if (messageType === 'image') {

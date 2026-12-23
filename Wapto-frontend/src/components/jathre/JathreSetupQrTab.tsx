@@ -47,6 +47,7 @@ export default function JathreSetupQrTab() {
     whatsapp_phone_number_id: "",
     configured_whatsapp_number: "",
     ai_enabled: false,
+    messaging_mode: "numbered_text",
     retention_days: 7,
   });
 
@@ -59,6 +60,7 @@ export default function JathreSetupQrTab() {
         whatsapp_phone_number_id: cfg.whatsapp_phone_number_id || "",
         configured_whatsapp_number: cfg.configured_whatsapp_number || "",
         ai_enabled: Boolean(cfg.ai_enabled),
+        messaging_mode: cfg.messaging_mode || "numbered_text",
         retention_days: Number(cfg.retention_days || 7),
       });
     }
@@ -204,6 +206,17 @@ export default function JathreSetupQrTab() {
               onChange={(e) => setForm((f) => ({ ...f, retention_days: Number(e.target.value) }))}
               className="w-full px-3 py-2 border border-emerald-200 rounded-lg"
             />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-semibold text-slate-700 mb-1">WhatsApp Reply Format (Web &amp; Mobile Compatibility)</label>
+            <select
+              value={form.messaging_mode}
+              onChange={(e) => setForm((f) => ({ ...f, messaging_mode: e.target.value }))}
+              className="w-full px-3 py-2 border border-emerald-200 rounded-lg bg-white"
+            >
+              <option value="numbered_text">WhatsApp Web &amp; Mobile Numbered Text (1-9 Replies — Recommended, 100% Reliable)</option>
+              <option value="interactive">Meta Cloud API Interactive Lists &amp; Buttons (Mobile Only)</option>
+            </select>
           </div>
         </div>
 

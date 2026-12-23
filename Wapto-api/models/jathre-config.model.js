@@ -64,6 +64,11 @@ const jathreConfigSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  messaging_mode: {
+    type: String,
+    enum: ['numbered_text', 'interactive'],
+    default: 'numbered_text'
+  },
   retention_days: {
     type: Number,
     default: 7,

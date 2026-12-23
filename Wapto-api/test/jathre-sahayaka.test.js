@@ -45,6 +45,7 @@ const { MISSING_PERSON_MANDATORY_NOTICE, AI_UNAVAILABLE_MESSAGE, MAIN_MENU_LIST_
 const { parseIncomingMessage } = await import('../utils/whatsapp-message-handler.js');
 const { enqueueOutboundRetry, __clearInProcessRetryTimersForTests, __closeOutboundQueueForTests } = await import('../queues/whatsapp-outbound-queue.js');
 const BusinessAPIProvider = (await import('../services/whatsapp/providers/business-api.provider.js')).default;
+const BaileysProvider = (await import('../services/whatsapp/providers/baileys.provider.js')).default;
 
 function stubMethod(target, key, impl) {
   const original = target[key];
@@ -1308,4 +1309,34 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   assert.strictEqual(wsResBody.success, true);
   assert.strictEqual(wsResBody.data.length, 1);
   assert.strictEqual(String(wsResBody.data[0].waba_id), testWabaId);
+
+  // 7. WhatsApp Web / Numbered-Text Compatibility & Baileys Provider Support
+  const baileys = new BaileysProvider();
+  assert.strictEqual(
+    baileys.getBaileysMessageType({ buttonsResponseMessage: { selectedButtonId: 'js:lang:kn', selectedDisplayText: 'ಕನ್ನಡ' } }),
+    'interactive'
+  );
+  assert.strictEqual(
+    baileys.getBaileysMessageContent({ listResponseMessage: { title: '1. Report a Problem' } }, 'interactive'),
+    '1. Report a Problem'
+  );
+
+  // End-to-end pure numbered-text flow (works identically on WhatsApp Web, Baileys QR, and Mobile without clicking interactive popups!)
+  const sentBeforeWeb = h.state.messagesSent.length;
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: 'Hey' });
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: '2' }); // English
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: '1' }); // Report a Problem
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: '2' }); // Drinking Water
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: 'Empty water tank near North Gate' });
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: 'North Gate' });
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: 'skip' });
+  await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: 'skip' });
+  const rWebTicket = await h.sendVisitorTurn({ phone: '919800000095', contactId: 'c_web1', message: '2' });
+  assert.strictEqual(rWebTicket.action, 'prob_created');
+  const webMsgs = h.state.messagesSent.slice(sentBeforeWeb);
+  assert.strictEqual(webMsgs.length, 9);
+  assert.ok(webMsgs.every((m) => m.messageType === 'text'), 'Numbered-text WhatsApp Web mode must send universal text messages');
+  assert.ok(webMsgs[0].messageText.includes('1. Kannada'));
+  assert.ok(webMsgs[1].messageText.includes('How can we help you today?'));
+  assert.ok(webMsgs.at(-1).messageText.includes('Reply *0* or *MENU*'));
 });
