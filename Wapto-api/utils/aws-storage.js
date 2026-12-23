@@ -237,12 +237,21 @@ class AWSStorage {
         if (!projectId) {
           return { ok: false, provider: "gcs", bucket: bucketName, message: "Bucket not found and GCP project ID unavailable to create it" };
         }
-        await axios.post(
-          `https://storage.googleapis.com/storage/v1/b?project=${encodeURIComponent(projectId)}`,
-          { name: bucketName, location: "ASIA-SOUTH1", iamConfiguration: { uniformBucketLevelAccess: { enabled: true } } },
-          { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 }
-        );
-        return { ok: true, provider: "gcs", bucket: bucketName, created: true };
+        try {
+          await axios.post(
+            `https://storage.googleapis.com/storage/v1/b?project=${encodeURIComponent(projectId)}`,
+            { name: bucketName, location: "ASIA-SOUTH1", iamConfiguration: { uniformBucketLevelAccess: { enabled: true } } },
+            { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 }
+          );
+          return { ok: true, provider: "gcs", bucket: bucketName, created: true };
+        } catch (postErr) {
+          return {
+            ok: false,
+            provider: "gcs",
+            bucket: bucketName,
+            message: postErr.response?.data?.error?.message || postErr.message
+          };
+        }
       }
       return { ok: false, provider: "gcs", bucket: bucketName, message: err.response?.data?.error?.message || err.message };
     }

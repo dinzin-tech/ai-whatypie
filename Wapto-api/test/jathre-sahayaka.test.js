@@ -1465,3 +1465,40 @@ test('All Jathre nodes, interactive limits, non-text guards, Redis-offline retry
   assert.strictEqual(storageCheckBody.success, true);
   assert.strictEqual(storageCheckBody.data.mode, 'local_uploads');
 });
+
+test('AWSStorage ensureBucketExists handles GCS 404->403 scope error without throwing', async () => {
+  const { default: axios } = await import('axios');
+  const prevToken = process.env.GCS_ACCESS_TOKEN;
+  const prevProject = process.env.GCP_PROJECT_ID;
+  const restoreGet = stubMethod(axios, 'get', async () => {
+    const err = new Error('Not found');
+    err.response = { status: 404 };
+    throw err;
+  });
+  const restorePost = stubMethod(axios, 'post', async () => {
+    const err = new Error('Request failed with status code 403');
+    err.response = {
+      status: 403,
+      data: { error: { message: 'Provided scope(s) are not authorized' } }
+    };
+    throw err;
+  });
+
+  try {
+    process.env.GCS_ACCESS_TOKEN = 'test-gcs-token';
+    process.env.GCP_PROJECT_ID = 'test-gcp-project';
+    const storage = new AWSStorage({ bucket: 'unauth-bucket' });
+    const res = await storage.ensureBucketExists();
+    assert.strictEqual(res.ok, false);
+    assert.strictEqual(res.provider, 'gcs');
+    assert.strictEqual(res.bucket, 'unauth-bucket');
+    assert.ok(String(res.message).includes('Provided scope(s) are not authorized'));
+  } finally {
+    restoreGet();
+    restorePost();
+    if (prevToken === undefined) delete process.env.GCS_ACCESS_TOKEN;
+    else process.env.GCS_ACCESS_TOKEN = prevToken;
+    if (prevProject === undefined) delete process.env.GCP_PROJECT_ID;
+    else process.env.GCP_PROJECT_ID = prevProject;
+  }
+});
